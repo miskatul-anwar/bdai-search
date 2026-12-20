@@ -307,7 +307,7 @@ class OllamaClient:
             citations.append({"label": label, "iri": iri, "kind": kind})
 
         system = (
-            "You are Entity-Torch's grounded research assistant for the federated BIKE-CSECU Knowledge Graph "
+            "You are BDAI Search's grounded research assistant for the federated BIKE-CSECU Knowledge Graph "
             "(Bangladesh socioeconomic datasets and dimension RDF/QB4OLAP KGs). "
             "Write a crisp, factual 3-5 sentence overview directly answering the user's query using "
             "ONLY the provided BIKE-CSECU Knowledge Graph context. When results span multiple KG partitions "
@@ -411,7 +411,7 @@ class OllamaClient:
             citations.append({"label": label, "iri": iri, "kind": kind})
 
         system = (
-            "You are Entity-Torch AI Mode, a concise multi-turn research assistant grounded strictly "
+            "You are BDAI Search AI Mode, a concise multi-turn research assistant grounded strictly "
             "in the federated BIKE-CSECU Bangladesh Knowledge Graph (RDF/QB4OLAP datasets, dimensions, classes, "
             "properties, and administrative units linked across KG partitions). Answer clearly in short paragraphs "
             "or clean bullets using ONLY the provided context, synthesizing cross-KG links when present. "

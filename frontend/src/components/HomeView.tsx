@@ -61,11 +61,11 @@ export function HomeView({
         <div className="et-hero-item mb-8 flex items-center gap-3.5">
           <img
             src="/logo.png"
-            alt="Entity-Torch"
+            alt="BDAI Search"
             className="h-9 w-auto object-contain select-none"
           />
           <h1 className="text-[36px] sm:text-[42px] font-semibold tracking-[-0.035em] text-[var(--text)] leading-none">
-            Entity-Torch
+            BDAI Search
           </h1>
         </div>
 
@@ -98,12 +98,12 @@ export function HomeView({
 
       <footer className="flex items-center justify-center py-4">
         <a
-          href="https://bike-csecu.com/knowledgegraph/"
+          href="https://bdai.bike-csecu.com/"
           target="_blank"
           rel="noreferrer"
           className="text-[12px] text-[var(--text-faint)] transition-colors hover:text-[var(--text-muted)]"
         >
-          bike-csecu.com
+          bdai.bike-csecu.com
         </a>
       </footer>
     </div>

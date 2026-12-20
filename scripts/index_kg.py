@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Streaming Turtle parser and SQLite FTS5 indexer for Entity-Torch."""
+"""Streaming Turtle parser and SQLite FTS5 indexer for BDAI Search."""
 
 from __future__ import annotations
 

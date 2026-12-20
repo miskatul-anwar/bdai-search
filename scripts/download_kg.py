@@ -19,7 +19,7 @@ BASE_URL = "https://bike-csecu.com/knowledgegraph/"
 STANDARD_EXTRA_FILES = {
     "datasets/socioeconomic/abox/HouseByAdm5ResElectricity.ttl",
 }
-USER_AGENT = "EntityTorch/0.1 (BIKE-CSECU Research)"
+USER_AGENT = "BDAISearch/0.1 (BIKE-CSECU Research)"
 HREF_RE = re.compile(r'href="([^"]+)"', re.IGNORECASE)
 
 _print_lock = threading.Lock()

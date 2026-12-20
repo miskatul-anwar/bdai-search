@@ -1,4 +1,4 @@
-# Entity-Torch
+# BDAI Search
 
 A Google-style Semantic Knowledge Graph search engine built exclusively over our indexed [`bike-csecu.com/knowledgegraph/`](https://bike-csecu.com/knowledgegraph/) data, featuring:
 
@@ -64,7 +64,7 @@ npm run build
 cd ..
 ```
 
-### 4. Run Entity-Torch
+### 4. Run BDAI Search
 
 ```bash
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000

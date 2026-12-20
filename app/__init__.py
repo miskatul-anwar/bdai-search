@@ -1,1 +1,1 @@
-"""Entity-Torch backend package."""
+"""BDAI Search backend package."""

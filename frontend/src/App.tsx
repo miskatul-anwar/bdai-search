@@ -238,7 +238,7 @@ export function App() {
       const nextEntityIri = opts?.entityIri ?? null;
       setAiEntityIri(nextEntityIri);
       setRoute("ai");
-      document.title = "AI Mode — Entity-Torch";
+      document.title = "AI Mode — BDAI Search";
 
       let seedTurns: AiChatTurn[] = [];
       if (opts?.seedQuery && opts?.seedOverview && opts.seedOverview.text) {
@@ -303,7 +303,7 @@ export function App() {
       setSearchError(null);
       setOverview(null);
       setOverviewError(null);
-      document.title = trimmed === "*" ? "Datasets — Entity-Torch" : `${trimmed} — Entity-Torch`;
+      document.title = trimmed === "*" ? "Datasets — BDAI Search" : `${trimmed} — BDAI Search`;
 
       if (!opts?.fromHistory) {
         const params = new URLSearchParams({ q: trimmed });
@@ -408,7 +408,7 @@ export function App() {
       setEntityDetail(null);
       setOverview(null);
       setPageEntityIri(null);
-      document.title = "Entity-Torch";
+      document.title = "BDAI Search";
     };
 
     if (window.location.pathname !== "/" || window.location.search) {
@@ -494,7 +494,7 @@ export function App() {
     setPageEntityIri(null);
     setAiTurns([]);
     setAiEntityIri(null);
-    document.title = "Entity-Torch";
+    document.title = "BDAI Search";
     pushPath("/");
   }, [pushPath]);
 

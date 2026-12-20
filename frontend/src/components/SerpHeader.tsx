@@ -56,13 +56,10 @@ export function SerpHeader({
         <button
           type="button"
           onClick={onGoHome}
-          aria-label="Entity-Torch Home"
+          aria-label="BDAI Search Home"
           className="flex shrink-0 items-center gap-2 transition-opacity hover:opacity-80 cursor-pointer"
         >
           <img src="/logo.png" alt="" className="h-6 w-auto object-contain select-none" />
-          <span className="hidden sm:inline text-[17px] font-semibold tracking-[-0.03em] text-[var(--text)]">
-            Entity-Torch
-          </span>
         </button>
 
         <div className="flex-1 min-w-0 max-w-[652px]">

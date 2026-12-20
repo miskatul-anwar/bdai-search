@@ -1,4 +1,4 @@
-"""FastAPI entry point for Entity-Torch."""
+"""FastAPI entry point for BDAI Search."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Entity-Torch API",
+    title="BDAI Search API",
     description="Semantic Knowledge Graph search engine for BIKE-CSECU /knowledgegraph/ with SSH-tunneled Ollama AI.",
     version="0.1.0",
     lifespan=lifespan,
@@ -313,7 +313,7 @@ async def serve_spa(full_path: str):
         raise HTTPException(status_code=404, detail="API route not found")
     index_file = dist_dir / "index.html"
     if not index_file.exists():
-        return {"message": "Entity-Torch API is running. Build frontend with `cd frontend && npm run build`."}
+        return {"message": "BDAI Search API is running. Build frontend with `cd frontend && npm run build`."}
     candidate = (dist_dir / full_path).resolve()
     if full_path and candidate.is_file() and str(candidate).startswith(str(dist_dir.resolve())):
         return FileResponse(str(candidate))

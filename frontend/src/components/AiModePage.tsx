@@ -77,13 +77,10 @@ export function AiModePage({
           <button
             type="button"
             onClick={onGoHome}
-            aria-label="Entity-Torch Home"
+            aria-label="BDAI Search Home"
             className="flex shrink-0 items-center gap-2 transition-opacity hover:opacity-80 cursor-pointer"
           >
             <img src="/logo.png" alt="" className="h-6 w-auto object-contain select-none" />
-            <span className="hidden sm:inline text-[17px] font-semibold tracking-[-0.03em] text-[var(--text)]">
-              Entity-Torch
-            </span>
           </button>
 
           <div className="flex-1 min-w-0 max-w-[540px]">
@@ -175,7 +172,7 @@ export function AiModePage({
                     <div className="flex items-center justify-between gap-2">
                       <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-text)]">
                         <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                        <span>Entity-Torch</span>
+                        <span>BDAI Search</span>
                       </div>
                       {turn.duration_ms && !turn.loading && (
                         <span className="text-[11.5px] font-mono text-[var(--text-faint)]">
