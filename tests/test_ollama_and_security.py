@@ -27,10 +27,12 @@ def _dummy_settings(tmp_path: Path, **overrides) -> Settings:
         ssh_password="secret",
         local_ollama_port=11439,
         remote_ollama_port=11434,
-        ollama_model="flint:latest",
+        ollama_model="qwen4:latest",
+        ollama_embed_model="qwen3-embedding:8b",
         ollama_keep_alive="2m",
         kg_data_dir=tmp_path,
         db_path=tmp_path / "dummy.db",
+        embeddings_path=tmp_path / "dummy_emb.npz",
         frontend_dist_dir=tmp_path / "dist",
     )
     base.update(overrides)
@@ -153,3 +155,28 @@ def test_no_secrets_or_forbidden_server_ops_in_source() -> None:
                 violations.append(f"{path.relative_to(PROJECT_ROOT)} contains {label}")
 
     assert not violations, "Security / SERVER.md violations:\n" + "\n".join(violations)
+
+
+def test_split_answer_and_followups_parses_section_and_fallbacks() -> None:
+    raw = (
+        "Chittagong is an administrative division in Bangladesh.\n\n"
+        "FOLLOW_UPS:\n"
+        "- What districts belong to Chittagong?\n"
+        "2. Which datasets cover Chittagong\n"
+        "* How is ADM2 linked to ADM1?"
+    )
+    answer, follow_ups = OllamaClient._split_answer_and_followups(raw, [])
+    assert answer == "Chittagong is an administrative division in Bangladesh."
+    assert follow_ups == [
+        "What districts belong to Chittagong?",
+        "Which datasets cover Chittagong?",
+        "How is ADM2 linked to ADM1?",
+    ]
+
+    # Fallback when FOLLOW_UPS section is omitted
+    ans2, fu2 = OllamaClient._split_answer_and_followups(
+        "Electricity dataset summary.",
+        [{"label": "HouseByAdm5ResElectricity", "kind": "Dataset"}],
+    )
+    assert ans2 == "Electricity dataset summary."
+    assert len(fu2) == 2 and all(q.endswith("?") for q in fu2)

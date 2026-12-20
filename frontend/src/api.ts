@@ -1,6 +1,8 @@
 import type {
   AiOverviewResponse,
   EntityDetail,
+  FollowUpResponse,
+  KgsResponse,
   OllamaHealth,
   SearchResponse,
   StatsResponse,
@@ -37,11 +39,18 @@ export async function searchAll(
   kind?: string | null,
   limit = 25,
   offset = 0,
+  kg?: string | null,
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({ q, limit: String(limit), offset: String(offset) });
   if (kind && kind !== "All") params.set("kind", kind);
+  if (kg && kg !== "All") params.set("kg", kg);
   const res = await fetch(`/api/search?${params.toString()}`);
   return jsonOrThrow<SearchResponse>(res);
+}
+
+export async function fetchKgs(): Promise<KgsResponse> {
+  const res = await fetch("/api/kgs");
+  return jsonOrThrow<KgsResponse>(res);
 }
 
 export async function fetchSuggest(
@@ -56,8 +65,12 @@ export async function fetchSuggest(
   return jsonOrThrow<SuggestResponse>(res);
 }
 
-export async function fetchEntity(iri: string, signal?: AbortSignal): Promise<EntityDetail> {
-  const params = new URLSearchParams({ iri, limit_triples: "100" });
+export async function fetchEntity(
+  iri: string,
+  signal?: AbortSignal,
+  limitTriples = 150,
+): Promise<EntityDetail> {
+  const params = new URLSearchParams({ iri, limit_triples: String(limitTriples) });
   const res = await fetch(`/api/entity?${params.toString()}`, { signal });
   return jsonOrThrow<EntityDetail>(res);
 }
@@ -80,4 +93,23 @@ export async function generateAiOverview(
     signal,
   });
   return jsonOrThrow<AiOverviewResponse>(res);
+}
+
+export async function sendAiFollowUp(
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  entityIri?: string | null,
+  model?: string,
+  signal?: AbortSignal,
+): Promise<FollowUpResponse> {
+  const res = await fetch("/api/ai/followup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages,
+      entity_iri: entityIri ?? null,
+      model,
+    }),
+    signal,
+  });
+  return jsonOrThrow<FollowUpResponse>(res);
 }

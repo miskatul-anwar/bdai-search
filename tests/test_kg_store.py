@@ -131,3 +131,54 @@ def test_format_label_cleans_rdflib_blank_nodes() -> None:
     bnode = "n4d6c91bec0d84b2daba1910adab7f696b147"
     assert format_label(bnode, bnode) == "Component #147"
     assert format_label("https://example.org/a#ADM1", "ADM1") == "ADM1"
+
+
+def test_wildcard_browse_datasets(store: KGStore) -> None:
+    res = store.search("*", kind="Dataset", limit=50)
+    assert res["total"] == 17
+    assert len(res["results"]) == 17
+    assert all(r["kind"] == "Dataset" for r in res["results"])
+
+
+def test_tier4_semantic_vector_search_and_hybrid_boost(tmp_path: Path) -> None:
+    import numpy as np
+
+    emb_path = tmp_path / "test_emb.npz"
+    target_iri = "https://bike-csecu.com/knowledgegraph/dimensions/drinkingwatersrc/tbox#DrinkingWaterSource"
+    other_iri = ADM1_IRI
+    # Make target_iri align strongly with query vector [1, 0, 0, 0]
+    vectors = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ],
+        dtype=np.float16,
+    )
+    np.savez_compressed(
+        emb_path,
+        iris=np.array([target_iri, other_iri], dtype=object),
+        vectors=vectors,
+        model=np.array(["qwen3-embedding:4b"]),
+        dim=np.array([4], dtype=np.int32),
+    )
+
+    s = KGStore(DB_PATH, embeddings_path=emb_path)
+    # Conceptual query with ZERO keyword overlap -> Tier 4 semantic hit surfaces!
+    res_sem = s.search("clean hydration supply", query_embedding=[1.0, 0.0, 0.0, 0.0])
+    assert any(r["iri"] == target_iri and r["match_type"] == "semantic" for r in res_sem["results"])
+    assert res_sem["results"][0]["iri"] == target_iri
+
+    # Lexical + vector agreement -> tagged "hybrid" and boosted above pure FTS
+    res_hyb = s.search("DrinkingWaterSource", query_embedding=[1.0, 0.0, 0.0, 0.0])
+    top_hyb = next(r for r in res_hyb["results"] if r["iri"] == target_iri)
+    assert top_hyb["score"] > 700.0
+
+    # Tier 1 exact IRI match still takes rank 0 even if query_embedding favors another entity
+    res_exact = s.search(ADM1_IRI, query_embedding=[1.0, 0.0, 0.0, 0.0])
+    assert res_exact["exact_iri_match"] == ADM1_IRI
+    assert res_exact["results"][0]["iri"] == ADM1_IRI
+    assert res_exact["results"][0]["score"] == 1000.0
+
+    # Graceful fallback when query_embedding is None
+    res_none = s.search("DrinkingWaterSource", query_embedding=None)
+    assert res_none["total"] >= 1

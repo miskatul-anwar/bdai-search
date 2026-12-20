@@ -20,26 +20,45 @@ def client() -> TestClient:
         patch.object(app_main.tunnel, "start", return_value=False),
         patch.object(app_main.tunnel, "stop", return_value=None),
         patch.object(app_main.ollama, "unload", new=AsyncMock(return_value={"unloaded": False})),
-        patch.object(
-            app_main.wikidata,
-            "search_entities",
-            new=AsyncMock(return_value=[{"id": "Q10864048", "label": "ADM1", "description": "first-level division", "url": "https://www.wikidata.org/wiki/Q10864048", "aliases": []}]),
-        ),
-        patch.object(
-            app_main.wikidata,
-            "get_entity_summary",
-            new=AsyncMock(return_value={"id": "Q10864048", "label": "ADM1", "description": "first-level division", "aliases": [], "url": "https://www.wikidata.org/wiki/Q10864048", "wikipedia_url": None, "image_url": None}),
-        ),
     ):
         with TestClient(app_main.app) as c:
             yield c
 
 
 def test_spa_root_serves_html(client: TestClient) -> None:
-    r = client.get("/")
+    for path in ("/", "/entity", "/ai"):
+        r = client.get(path)
+        assert r.status_code == 200
+        assert "text/html" in r.headers.get("content-type", "")
+        assert 'id="root"' in r.text
+
+
+def test_ai_followup_contract_and_validation(client: TestClient) -> None:
+    assert client.post("/api/ai/followup", json={"messages": []}).status_code == 422
+
+    fake_resp = {
+        "model": "qwen4:latest",
+        "answer": "ADM1 represents divisions of Bangladesh.",
+        "citations": [{"label": "ADM1", "iri": ADM1_IRI, "kind": "Class"}],
+        "follow_ups": ["Which attributes define ADM1?"],
+        "total_duration_ms": 420.0,
+    }
+    with (
+        patch.object(app_main.ollama, "embed_query", new=AsyncMock(return_value=None)),
+        patch.object(app_main.ollama, "generate_followup", new=AsyncMock(return_value=fake_resp)),
+    ):
+        r = client.post(
+            "/api/ai/followup",
+            json={
+                "messages": [{"role": "user", "content": "What is ADM1?"}],
+                "entity_iri": ADM1_IRI,
+            },
+        )
     assert r.status_code == 200
-    assert "text/html" in r.headers.get("content-type", "")
-    assert 'id="root"' in r.text
+    body = r.json()
+    assert body["answer"] == fake_resp["answer"]
+    assert body["citations"][0]["iri"] == ADM1_IRI
+    assert body["follow_ups"] == ["Which attributes define ADM1?"]
 
 
 @pytest.mark.parametrize("path", ["/../../.env", "/..%2F.env", "/.env", "/app/config.py"])
@@ -51,9 +70,10 @@ def test_path_traversal_never_exposes_sensitive_files(client: TestClient, path: 
     assert "def load_settings" not in r.text
 
 
-def test_unknown_api_route_returns_404(client: TestClient) -> None:
-    r = client.get("/api/does_not_exist")
-    assert r.status_code == 404
+def test_unknown_and_removed_api_routes_return_404(client: TestClient) -> None:
+    assert client.get("/api/does_not_exist").status_code == 404
+    assert client.get("/api/wikidata?q=Chittagong").status_code == 404
+    assert client.get("/api/wikidata/thumb?file=foo.png").status_code == 404
 
 
 def test_validation_errors(client: TestClient) -> None:
@@ -61,8 +81,6 @@ def test_validation_errors(client: TestClient) -> None:
     assert client.get("/api/search?q=ADM1&limit=0").status_code == 422
     assert client.get("/api/search?q=ADM1&limit=500").status_code == 422
     assert client.get("/api/entity?iri=https://does.not/exist").status_code == 404
-    assert client.get("/api/wikidata/thumb?file=../secret.png").status_code == 400
-    assert client.get("/api/wikidata/thumb?file=foo/bar.png").status_code == 400
 
 
 def test_search_suggest_triples_stats_schemas(client: TestClient) -> None:
@@ -73,7 +91,7 @@ def test_search_suggest_triples_stats_schemas(client: TestClient) -> None:
     sr = client.get("/api/search", params={"q": ADM1_IRI}).json()
     assert sr["exact_iri_match"] == ADM1_IRI
     assert len(sr["results"]) >= 1
-    assert "wikidata" in sr
+    assert "wikidata" not in sr
 
     sg = client.get("/api/suggest", params={"q": "Sex", "ai": "false"}).json()
     assert len(sg["entities"]) >= 1
@@ -86,6 +104,7 @@ def test_search_suggest_triples_stats_schemas(client: TestClient) -> None:
     en = client.get("/api/entity", params={"iri": ADM1_IRI}).json()
     assert en["iri"] == ADM1_IRI
     assert "graph" in en and len(en["graph"]["nodes"]) >= 1
+    assert "wikidata" not in en
 
 
 def test_concurrent_reads_no_sqlite_errors(client: TestClient) -> None:

@@ -361,6 +361,19 @@ def create_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+_LABEL_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+
+
+def _label_tokens(text: str) -> set[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text or "")
+    return {t.lower()[:5] for t in _LABEL_WORD_RE.findall(spaced)}
+
+
+def label_rank(local_name: str, label: str) -> tuple[int, int]:
+    """Rank candidate labels: more overlap with the IRI local name first, then shorter."""
+    return (len(_label_tokens(local_name) & _label_tokens(label)), -len(label))
+
+
 def pick_label_priority(predicate: str) -> int:
     if predicate in (RDFS_LABEL, SKOS_PREFLABEL):
         return 3
@@ -448,8 +461,13 @@ def index_directory(data_dir: Path, db_path: Path, max_obs_per_file: int) -> Non
                     elif is_lit:
                         lp = pick_label_priority(pred)
                         if lp > 0 and obj.strip():
-                            # Prefer higher priority label, or shorter clean one on tie
-                            if lp > entry[2] or (lp == entry[2] and entry[2] > 0 and len(obj) < len(entry[1])):
+                            # Prefer higher priority label; on ties prefer the one that best matches the
+                            # local name (guards against copy-pasted wrong labels), then the shorter one.
+                            if lp > entry[2] or (
+                                lp == entry[2]
+                                and entry[2] > 0
+                                and label_rank(entry[0], obj.strip()) > label_rank(entry[0], entry[1])
+                            ):
                                 entry[1] = obj.strip()
                                 entry[2] = lp
                         if entry[8] < 400 and obj.strip():

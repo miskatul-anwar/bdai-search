@@ -9,6 +9,8 @@ export interface KGStats {
   indexed_at?: string;
   kinds?: Record<string, number>;
   db_size_mb?: number;
+  kg_partitions?: number;
+  cross_kg_links?: number;
 }
 
 export interface StatsResponse {
@@ -34,6 +36,67 @@ export interface OllamaHealth {
   last_error: string | null;
 }
 
+export interface CrossKgLinkPreview {
+  target_iri: string;
+  target_label: string;
+  target_kg: string;
+  target_kg_label: string;
+  relation: string;
+  score: number;
+}
+
+export interface CrossKgLink extends CrossKgLinkPreview {
+  target_kind: string;
+  signals: {
+    cosine: number;
+    csls: number;
+    sinkhorn: number;
+    lexical: number;
+    structural: number;
+  };
+  method: string;
+  evidence: string;
+}
+
+export interface KgFacet {
+  kg_id: string;
+  label: string;
+  count: number;
+  direct_count: number;
+  linked_count: number;
+}
+
+export interface FederationInfo {
+  enabled: boolean;
+  matched_kgs: number;
+  total_kgs: number;
+  cross_kg_expanded: number;
+  strategy: string;
+}
+
+export interface KgPartitionSummary {
+  kg_id: string;
+  label: string;
+  entity_count: number;
+  embedded_count: number;
+  outbound_links: number;
+  inbound_links: number;
+}
+
+export interface KgsResponse {
+  partitions: KgPartitionSummary[];
+  bridges: Array<{
+    source_kg: string;
+    source_label: string;
+    target_kg: string;
+    target_label: string;
+    count: number;
+    avg_score: number;
+  }>;
+  total_partitions: number;
+  total_links: number;
+}
+
 export interface KGEntityHit {
   iri: string;
   local_name: string;
@@ -41,28 +104,21 @@ export interface KGEntityHit {
   kind: EntityKind | string;
   namespace: string;
   source_file: string;
+  kg_id?: string;
+  kg_label?: string;
   triple_count: number;
   match_type: string;
   score: number;
   snippets: string[];
-}
-
-export interface WikidataHit {
-  id: string;
-  label: string;
-  description: string;
-  url: string;
-  aliases: string[];
-}
-
-export interface WikidataSummary {
-  id: string;
-  label: string;
-  description: string;
-  aliases: string[];
-  url: string;
-  wikipedia_url: string | null;
-  image_url: string | null;
+  linked_kgs?: CrossKgLinkPreview[];
+  via_link?: {
+    source_iri: string;
+    source_label: string;
+    source_kg: string;
+    source_kg_label: string;
+    relation: string;
+    score: number;
+  };
 }
 
 export interface SearchResponse {
@@ -71,7 +127,8 @@ export interface SearchResponse {
   total: number;
   exact_iri_match: string | null;
   facets: Record<string, number>;
-  wikidata: WikidataHit[];
+  kg_facets?: KgFacet[];
+  federation?: FederationInfo;
 }
 
 export interface SuggestEntity {
@@ -114,6 +171,8 @@ export interface GraphNode {
   label: string;
   kind: string;
   is_center: boolean;
+  is_cross_kg?: boolean;
+  kg_label?: string;
 }
 
 export interface GraphEdge {
@@ -121,6 +180,8 @@ export interface GraphEdge {
   target: string;
   label: string;
   direction: "in" | "out";
+  is_cross_kg?: boolean;
+  relation?: string;
 }
 
 export interface EntityDetail {
@@ -130,15 +191,17 @@ export interface EntityDetail {
   kind: string;
   namespace: string;
   source_file: string;
+  kg_id?: string;
+  kg_label?: string;
   triple_count: number;
   types: Array<{ iri: string; label: string }>;
   outgoing: OutgoingTriple[];
   incoming: IncomingTriple[];
+  cross_kg_links?: CrossKgLink[];
   graph: {
     nodes: GraphNode[];
     edges: GraphEdge[];
   };
-  wikidata: WikidataSummary | null;
 }
 
 export interface TripleRow {
@@ -158,12 +221,39 @@ export interface TriplesResponse {
   triples: TripleRow[];
 }
 
+export interface AiCitation {
+  label: string;
+  iri: string;
+  kind: string;
+}
+
 export interface AiOverviewResponse {
   query: string;
   model: string;
   text: string;
-  citations: Array<{ label: string; iri: string; kind: string }>;
+  citations: AiCitation[];
+  follow_ups?: string[];
   total_duration_ms: number | null;
 }
 
-export type ActiveTab = "all" | "entities" | "triples" | "wikidata";
+export interface AiChatTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations?: AiCitation[];
+  follow_ups?: string[];
+  model?: string;
+  duration_ms?: number | null;
+  loading?: boolean;
+  error?: string | null;
+}
+
+export interface FollowUpResponse {
+  model: string;
+  answer: string;
+  citations: AiCitation[];
+  follow_ups: string[];
+  total_duration_ms: number | null;
+}
+
+export type ActiveTab = "all" | "ai" | "entities" | "triples";

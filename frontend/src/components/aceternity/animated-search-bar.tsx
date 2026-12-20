@@ -1,16 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowUpRight, Search, Sparkles, X } from "lucide-react";
+import { Search, Sparkles, X } from "lucide-react";
 import { fetchSuggest } from "@/api";
 import { cn, formatIriShort, kindStyle } from "@/lib/utils";
 import type { SuggestEntity } from "@/types";
-
-const CYCLING_PLACEHOLDERS = [
-  "Search entities, classes, or properties (e.g. ADM1, Sex)...",
-  "Paste a canonical IRI (e.g. .../geography/tbox#ADM1)...",
-  "Explore Bangladesh divisions (e.g. Chittagong, Dhaka)...",
-  "Query socioeconomic datasets (e.g. ElectricityConnection)...",
-];
 
 interface AnimatedSearchBarProps {
   value: string;
@@ -49,9 +42,9 @@ export function AnimatedSearchBar({
     iriAbort: AbortController | null;
     aiAbort: AbortController | null;
   }>({ iriTimer: null, aiTimer: null, iriAbort: null, aiAbort: null });
+
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState(false);
-  const [placeholderIdx, setPlaceholderIdx] = useState(0);
   const [entities, setEntities] = useState<SuggestEntity[]>([]);
   const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
   const [loadingIri, setLoadingIri] = useState(false);
@@ -72,19 +65,10 @@ export function AnimatedSearchBar({
     setLoadingAi(false);
   };
 
-  // Cycle placeholder hints when input is empty and not focused
-  useEffect(() => {
-    if (value || focused) return;
-    const id = window.setInterval(() => {
-      setPlaceholderIdx((i) => (i + 1) % CYCLING_PLACEHOLDERS.length);
-    }, 3600);
-    return () => window.clearInterval(id);
-  }, [value, focused]);
-
-  // Close dropdown on outside click
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        cancelPending();
         setOpen(false);
         setActiveIndex(-1);
       }
@@ -93,7 +77,6 @@ export function AnimatedSearchBar({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
-  // Debounced IRI suggest (fast) + optional AI completion (slower)
   useEffect(() => {
     cancelPending();
     const q = value.trim();
@@ -206,83 +189,65 @@ export function AnimatedSearchBar({
     }
   };
 
-  const showDropdown = open && focused && value.trim().length > 0 && (flatItems.length > 0 || loadingIri || loadingAi);
+  const showDropdown =
+    open && focused && value.trim().length > 0 && (flatItems.length > 0 || loadingIri || loadingAi);
 
   return (
     <div ref={containerRef} className={cn("relative w-full", className)}>
       <div
         className={cn(
-          "relative flex items-center bg-white border transition-all duration-200",
-          size === "hero" ? "h-13 rounded-full px-5 shadow-[0_2px_12px_rgba(15,23,42,0.06)]" : "h-10 rounded-full px-3.5 shadow-[0_1px_4px_rgba(15,23,42,0.05)]",
-          focused
-            ? "border-amber-500/70 ring-4 ring-amber-500/10 shadow-[0_4px_20px_rgba(15,23,42,0.08)]"
-            : "border-slate-200 hover:border-slate-300",
-          showDropdown && "rounded-b-none rounded-t-2xl border-b-slate-100",
+          "relative flex items-center bg-[var(--bg-elevated)] border transition-shadow duration-150",
+          size === "hero" ? "h-[46px] rounded-[24px] px-4" : "h-[42px] rounded-[24px] px-4",
+          focused || showDropdown
+            ? "border-transparent shadow-[var(--search-shadow)]"
+            : "border-[var(--border)] hover:border-transparent hover:shadow-[var(--search-shadow)]",
+          showDropdown && "rounded-b-none rounded-t-[24px]",
         )}
       >
-        <Search
+        <Search className="mr-3 h-[17px] w-[17px] shrink-0 text-[var(--text-faint)]" />
+
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-expanded={showDropdown}
+          aria-controls={showDropdown ? listboxId : undefined}
+          aria-activedescendant={
+            showDropdown && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined
+          }
+          aria-autocomplete="list"
+          value={value}
+          autoFocus={autoFocus}
+          placeholder="Search Bangladesh knowledge graph or paste an IRI"
+          onChange={(e) => {
+            suppressSuggestRef.current = null;
+            onChange(e.target.value);
+            setActiveIndex(-1);
+            setOpen(true);
+          }}
+          onFocus={() => {
+            setFocused(true);
+            if (value.trim() && suppressSuggestRef.current !== value.trim()) setOpen(true);
+          }}
+          onBlur={() => {
+            cancelPending();
+            setFocused(false);
+          }}
+          onKeyDown={handleKeyDown}
+          aria-label="Search knowledge graph entities or IRIs"
           className={cn(
-            "shrink-0 transition-colors",
-            size === "hero" ? "h-[18px] w-[18px] mr-3" : "h-4 w-4 mr-2.5",
-            focused ? "text-amber-600" : "text-slate-400",
+            "w-full min-w-0 bg-transparent text-[var(--text)] outline-none placeholder:text-[var(--text-muted)]",
+            size === "hero" ? "text-[16px]" : "text-[15px]",
           )}
         />
-
-        <div className="relative flex-1 min-w-0">
-          <input
-            ref={inputRef}
-            type="text"
-            role="combobox"
-            aria-expanded={showDropdown}
-            aria-controls={showDropdown ? listboxId : undefined}
-            aria-activedescendant={showDropdown && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined}
-            aria-autocomplete="list"
-            value={value}
-            autoFocus={autoFocus}
-            onChange={(e) => {
-              suppressSuggestRef.current = null;
-              onChange(e.target.value);
-              setActiveIndex(-1);
-              setOpen(true);
-            }}
-            onFocus={() => {
-              setFocused(true);
-              if (value.trim() && suppressSuggestRef.current !== value.trim()) setOpen(true);
-            }}
-            onBlur={() => {
-              cancelPending();
-              setFocused(false);
-            }}
-            onKeyDown={handleKeyDown}
-            aria-label="Search knowledge graph entities or IRIs"
-            className={cn(
-              "w-full bg-transparent text-slate-900 outline-none placeholder:text-transparent",
-              size === "hero" ? "text-[15px]" : "text-sm",
-            )}
-          />
-          {!value && (
-            <div className="pointer-events-none absolute inset-y-0 left-0 right-0 flex items-center overflow-hidden">
-              <AnimatePresence mode="wait">
-                <motion.span
-                  key={placeholderIdx}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.25 }}
-                  className={cn("truncate text-slate-400", size === "hero" ? "text-[15px]" : "text-sm")}
-                >
-                  {CYCLING_PLACEHOLDERS[placeholderIdx]}
-                </motion.span>
-              </AnimatePresence>
-            </div>
-          )}
-        </div>
 
         {value && (
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
+              cancelPending();
+              suppressSuggestRef.current = null;
               onChange("");
               setEntities([]);
               setAiSuggestions([]);
@@ -290,9 +255,9 @@ export function AnimatedSearchBar({
               inputRef.current?.focus();
             }}
             aria-label="Clear search"
-            className="ml-1 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="ml-1 mr-1 shrink-0 border-r border-[var(--border-subtle)] pr-2.5 pl-1 py-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <X className="h-[17px] w-[17px]" />
           </button>
         )}
 
@@ -301,6 +266,8 @@ export function AnimatedSearchBar({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             if (value.trim()) {
+              cancelPending();
+              suppressSuggestRef.current = value.trim();
               setOpen(false);
               setFocused(false);
               setActiveIndex(-1);
@@ -308,89 +275,71 @@ export function AnimatedSearchBar({
               onSubmit(value.trim());
             }
           }}
-          className={cn(
-            "ml-1.5 shrink-0 rounded-full font-medium transition-colors cursor-pointer",
-            size === "hero"
-              ? "bg-slate-900 px-4 py-1.5 text-xs text-white hover:bg-amber-600"
-              : "bg-slate-100 px-3 py-1 text-xs text-slate-700 hover:bg-slate-900 hover:text-white",
-          )}
+          aria-label="Submit search"
+          className="ml-0.5 shrink-0 rounded-full p-1 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
         >
-          Search
+          <Search className="h-[17px] w-[17px]" />
         </button>
       </div>
 
       <AnimatePresence>
         {showDropdown && (
           <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.14 }}
             id={listboxId}
             role="listbox"
-            className="absolute left-0 right-0 z-50 max-h-[min(280px,38vh)] overflow-y-auto rounded-b-2xl border border-t-0 border-amber-500/40 bg-white shadow-[0_14px_34px_rgba(15,23,42,0.12)]"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.1 }}
+            className="absolute left-0 right-0 z-50 max-h-[min(280px,38vh)] overflow-y-auto rounded-b-[24px] bg-[var(--bg-elevated)] pb-2 shadow-[var(--search-shadow-drop)]"
           >
-            {entities.length > 0 && (
-              <div className="py-1.5">
-                <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  IRI &amp; Knowledge Graph Matches
-                </div>
-                {entities.map((ent, idx) => {
-                  const style = kindStyle(ent.kind);
-                  const active = activeIndex === idx;
-                  return (
-                    <button
-                      key={ent.iri}
-                      id={`${listboxId}-opt-${idx}`}
-                      role="option"
-                      aria-selected={active}
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        setOpen(false);
-                        setActiveIndex(-1);
-                        onChange(ent.iri);
-                        onSelectEntity(ent.iri);
-                      }}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-3 px-4 py-2 text-left transition-colors cursor-pointer",
-                        active ? "bg-amber-50/80" : "hover:bg-slate-50",
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", style.dot)} />
-                          <span className="truncate text-sm font-medium text-slate-900">{ent.label}</span>
-                          <span
-                            className={cn(
-                              "shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-medium",
-                              style.badge,
-                            )}
-                          >
-                            {ent.kind}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 truncate pl-3.5 font-mono text-[11px] text-slate-500">
-                          {formatIriShort(ent.iri, 74)}
-                        </div>
-                      </div>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <div className="mx-4 mb-1 border-t border-[var(--border-subtle)]" />
+
+            {entities.map((ent, idx) => {
+              const style = kindStyle(ent.kind);
+              const active = activeIndex === idx;
+              return (
+                <button
+                  key={ent.iri}
+                  id={`${listboxId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={active}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    cancelPending();
+                    suppressSuggestRef.current = ent.iri.trim();
+                    setOpen(false);
+                    setFocused(false);
+                    setActiveIndex(-1);
+                    inputRef.current?.blur();
+                    onChange(ent.iri);
+                    onSelectEntity(ent.iri);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-3 px-4 py-2 text-left transition-colors cursor-pointer",
+                    active ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-subtle)]",
+                  )}
+                >
+                  <Search className="h-4 w-4 shrink-0 text-[var(--text-faint)]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[14px] text-[var(--text)]">{ent.label}</span>
+                      <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px]", style.badge)}>
+                        {ent.kind}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {formatIriShort(ent.iri, 70)}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
 
             {(aiSuggestions.length > 0 || loadingAi) && (
-              <div className={cn("py-1.5", entities.length > 0 && "border-t border-slate-100 bg-slate-50/50")}>
-                <div className="flex items-center justify-between px-4 py-1">
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-700">
-                    <Sparkles className="h-3 w-3" />
-                    AI Completions · {model}
-                  </span>
-                  {loadingAi && <span className="text-[10px] text-slate-400">thinking...</span>}
-                </div>
+              <div className={cn(entities.length > 0 && "mt-1 border-t border-[var(--border-subtle)] pt-1")}>
                 {aiSuggestions.map((s, i) => {
                   const flatIdx = entities.length + i;
                   const active = activeIndex === flatIdx;
@@ -404,17 +353,21 @@ export function AnimatedSearchBar({
                       onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setActiveIndex(flatIdx)}
                       onClick={() => {
+                        cancelPending();
+                        suppressSuggestRef.current = s.trim();
                         setOpen(false);
+                        setFocused(false);
                         setActiveIndex(-1);
+                        inputRef.current?.blur();
                         onChange(s);
                         onSubmit(s);
                       }}
                       className={cn(
-                        "flex w-full items-center gap-2.5 px-4 py-1.5 text-left text-sm text-slate-700 transition-colors cursor-pointer",
-                        active ? "bg-amber-50/90 text-slate-900" : "hover:bg-slate-100/70",
+                        "flex w-full items-center gap-3 px-4 py-1.5 text-left text-[14px] text-[var(--text)] transition-colors cursor-pointer",
+                        active ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-subtle)]",
                       )}
                     >
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                       <span className="truncate">{s}</span>
                     </button>
                   );
@@ -423,7 +376,7 @@ export function AnimatedSearchBar({
             )}
 
             {loadingIri && entities.length === 0 && (
-              <div className="px-4 py-3 text-xs text-slate-400">Searching IRIs and labels...</div>
+              <div className="px-4 py-2.5 text-[13px] text-[var(--text-muted)]">Searching…</div>
             )}
           </motion.div>
         )}

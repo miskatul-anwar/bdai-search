@@ -1,11 +1,10 @@
 # Entity-Torch
 
-A Google-style Semantic Knowledge Graph search engine for [`bike-csecu.com/knowledgegraph/`](https://bike-csecu.com/knowledgegraph/), featuring:
+A Google-style Semantic Knowledge Graph search engine built exclusively over our indexed [`bike-csecu.com/knowledgegraph/`](https://bike-csecu.com/knowledgegraph/) data, featuring:
 
 - **Exact, prefix, and fragment IRI matching** plus SQLite **FTS5** full-text ranking across entities, classes, properties, datasets, level members, and observations.
-- **Zero-trace SSH-tunneled Ollama Gateway** exposing the remote lab Ollama instance locally on `127.0.0.1:11435` (default model: `flint:latest`) with strict `SERVER.md` compliance (temporary `SSH_ASKPASS`, no SSH keys installed, read-only model usage, automatic `keep_alive: 0` unload on shutdown).
-- **Wikidata Enrichment** in both search results and the right-hand Knowledge Panel (Q-ID, description, Wikipedia link, Wikimedia Commons thumbnail).
-- **Modern React + TypeScript UI** built with **Vite**, **Tailwind CSS v4**, **shadcn/ui** (Radix primitives), **Aceternity-style Spotlight & Shimmer cards**, **Framer Motion**, **GSAP**, **lucide-react**, and interactive **Three.js** visualizations (Home constellation lattice + Knowledge Panel 3D neighborhood graph).
+- **Zero-trace SSH-tunneled Ollama Gateway** exposing the remote lab Ollama instance locally on `127.0.0.1:11435` (default model: `qwen4:latest`) with strict `SERVER.md` compliance (temporary `SSH_ASKPASS`, no SSH keys installed, read-only model usage, automatic `keep_alive: 0` unload on shutdown).
+- **Clean Google-style React + TypeScript UI** built with **Vite**, **Tailwind CSS v4**, **Radix/shadcn primitives**, **Framer Motion**, **GSAP**, **lucide-react**, and an interactive **Three.js** 3D neighborhood graph inside the Knowledge Panel.
 
 ---
 
@@ -18,13 +17,12 @@ entity-torch/
 ├── .env.example            # SSH & Ollama config template
 ├── scripts/
 │   ├── download_kg.py      # Resumable /knowledgegraph/ Turtle downloader
-│   └── index_kg.py         # O(1)-memory streaming Turtle -> SQLite FTS5 indexer
+│   └── index_kg.py         # Streaming Turtle -> SQLite FTS5 indexer
 ├── app/
 │   ├── config.py           # Environment config loader
 │   ├── tunnel.py           # Zero-trace SSH -N -L tunnel manager
 │   ├── ollama_client.py    # Async Ollama API proxy & AI overview/completions
 │   ├── kg_store.py         # Hybrid IRI + FTS5 + 3D neighborhood graph store
-│   ├── wikidata.py         # Cached async Wikidata API client
 │   └── main.py             # FastAPI app + SPA static serving
 └── frontend/               # React + TypeScript + Vite + Tailwind + Three.js
 ```
@@ -87,12 +85,11 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/stats` | KG index stats and SSH Ollama tunnel status |
-| `GET` | `/api/search?q=&kind=&limit=&offset=` | Hybrid IRI/FTS5 KG search + Wikidata results |
+| `GET` | `/api/search?q=&kind=&limit=&offset=` | Hybrid IRI/FTS5 search over BIKE-CSECU KG |
 | `GET` | `/api/suggest?q=&ai=true&model=` | Instant IRI prefix matches + Ollama query completions |
-| `GET` | `/api/entity?iri=` | Full entity triples, 3D graph payload, and Wikidata enrichment |
+| `GET` | `/api/entity?iri=` | Full entity triples and 3D neighborhood graph payload |
 | `GET` | `/api/triples?q=&limit=` | Triple search across subject/predicate/object |
-| `GET` | `/api/wikidata?q=` | Direct Wikidata entity search |
-| `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `flint:latest` |
+| `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `qwen4:latest` from KG data only |
 | `GET` | `/api/ollama/health` | SSH tunnel health and remote model availability |
 | `GET` | `/api/ollama/models` | List models available on the remote Ollama server |
 | `POST` | `/api/ollama/generate` | Proxy `/api/generate` through the SSH tunnel |
