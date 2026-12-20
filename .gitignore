@@ -1,0 +1,15 @@
+.venv/
+.env
+data/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+.DS_Store
+SERVER.md
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
