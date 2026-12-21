@@ -9,7 +9,7 @@ import pytest
 from app.kg_store import KGStore, format_label
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "entity_torch.db"
-ADM1_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
+ADM1_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,7 @@ def test_exact_iri_match_ranks_first(store: KGStore) -> None:
 
 
 def test_iri_prefix_and_fragment_matching(store: KGStore) -> None:
-    prefix_res = store.search("https://bike-csecu.com/knowledgegraph/dimensions/sex/")
+    prefix_res = store.search("https://bdai.bike-csecu.com/knowledgegraph/dimensions/sex/")
     assert prefix_res["total"] >= 3
     assert all("dimensions/sex/" in r["iri"] for r in prefix_res["results"][:5])
 
@@ -144,7 +144,7 @@ def test_tier4_semantic_vector_search_and_hybrid_boost(tmp_path: Path) -> None:
     import numpy as np
 
     emb_path = tmp_path / "test_emb.npz"
-    target_iri = "https://bike-csecu.com/knowledgegraph/dimensions/drinkingwatersrc/tbox#DrinkingWaterSource"
+    target_iri = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/drinkingwatersrc/tbox#DrinkingWaterSource"
     other_iri = ADM1_IRI
     # Make target_iri align strongly with query vector [1, 0, 0, 0]
     vectors = np.array(

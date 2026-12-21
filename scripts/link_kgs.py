@@ -20,11 +20,11 @@ load_dotenv(PROJECT_ROOT / ".env")
 from app.kg_linker import build_cross_kg_links  # noqa: E402
 
 SAMPLE_PROBES = [
-    ("DisabilityTypeAll", "https://bike-csecu.com/knowledgegraph/dimensions/disabilitytype/tbox#DisabilityTypeAll"),
-    ("SchoolAgeGroup", "https://bike-csecu.com/knowledgegraph/dimensions/agegroup/tbox#SchoolAgeGroup"),
-    ("HouseByAdm5ResElectricity", "https://bike-csecu.com/knowledgegraph/datasets/socioeconomic/tbox#HouseByAdm5ResElectricity"),
-    ("ADM1", "https://bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"),
-    ("CHITTAGONG (ADM2#2015)", "https://bike-csecu.com/knowledgegraph/dimensions/geography/abox/ADM2#2015"),
+    ("DisabilityTypeAll", "https://bdai.bike-csecu.com/knowledgegraph/dimensions/disabilitytype/tbox#DisabilityTypeAll"),
+    ("SchoolAgeGroup", "https://bdai.bike-csecu.com/knowledgegraph/dimensions/agegroup/tbox#SchoolAgeGroup"),
+    ("HouseByAdm5ResElectricity", "https://bdai.bike-csecu.com/knowledgegraph/datasets/socioeconomic/tbox#HouseByAdm5ResElectricity"),
+    ("ADM1", "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"),
+    ("CHITTAGONG (ADM2#2015)", "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/abox/ADM2#2015"),
 ]
 
 

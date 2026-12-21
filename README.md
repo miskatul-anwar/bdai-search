@@ -55,6 +55,10 @@ uv run python scripts/download_kg.py --tier all
 uv run python scripts/index_kg.py --max-observations-per-file 5000
 ```
 
+The files are downloaded from `https://bike-csecu.com/knowledgegraph/`, but the index
+publishes every IRI under `https://bdai.bike-csecu.com/knowledgegraph/` (override with
+`--iri-base` or `KG_PUBLIC_IRI_BASE`). Literals are kept as they are.
+
 ### 3. Build Frontend
 
 ```bash

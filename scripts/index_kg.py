@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sqlite3
 import time
@@ -14,6 +15,11 @@ from typing import Iterator
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
 SKOS_PREFLABEL = "http://www.w3.org/2004/02/skos/core#prefLabel"
+
+# The Turtle files are published (and downloaded) under SOURCE_IRI_BASE; the index serves
+# every IRI under PUBLIC_IRI_BASE instead, so search results show the BDAI domain.
+SOURCE_IRI_BASE = "https://bike-csecu.com/knowledgegraph/"
+PUBLIC_IRI_BASE = os.getenv("KG_PUBLIC_IRI_BASE", "https://bdai.bike-csecu.com/knowledgegraph/")
 
 KIND_MAP = {
     "http://www.w3.org/2002/07/owl#Class": "Class",
@@ -81,6 +87,18 @@ def split_iri(iri: str) -> tuple[str, str]:
         ns, local = iri.rsplit("/", 1)
         return ns + "/", local
     return "", iri
+
+
+def make_rebaser(source: str, target: str):
+    """Return a function that swaps a leading `source` IRI base for `target`."""
+    if not source or not target or source == target:
+        return lambda term: term
+    cut = len(source)
+
+    def rebase(term: str) -> str:
+        return target + term[cut:] if term.startswith(source) else term
+
+    return rebase
 
 
 def humanize_local(local: str) -> str:
@@ -386,8 +404,14 @@ def pick_label_priority(predicate: str) -> int:
     return 0
 
 
-def index_directory(data_dir: Path, db_path: Path, max_obs_per_file: int) -> None:
+def index_directory(
+    data_dir: Path,
+    db_path: Path,
+    max_obs_per_file: int,
+    iri_base: str = PUBLIC_IRI_BASE,
+) -> None:
     t0 = time.perf_counter()
+    rebase = make_rebaser(SOURCE_IRI_BASE, iri_base)
     ttl_files = sorted(data_dir.rglob("*.ttl"))
     if not ttl_files:
         raise SystemExit(f"No .ttl files found under {data_dir}")
@@ -435,6 +459,8 @@ def index_directory(data_dir: Path, db_path: Path, max_obs_per_file: int) -> Non
         def consume(iterator: Iterator[tuple[str, list[tuple[str, str, int]]]]) -> None:
             nonlocal file_triples, file_blocks, file_obs, total_triples, total_observations
             for subject, items in iterator:
+                subject = rebase(subject)
+                items = [(rebase(p), o if lit else rebase(o), lit) for p, o, lit in items]
                 file_blocks += 1
                 is_obs = any(p == RDF_TYPE and o.endswith("#Observation") for p, o, _ in items)
                 if is_obs_file and is_obs:
@@ -601,8 +627,14 @@ def main() -> int:
         default=5000,
         help="Cap qb:Observation records per datasets/*/abox/*.ttl file (0 = unlimited).",
     )
+    parser.add_argument(
+        "--iri-base",
+        default=PUBLIC_IRI_BASE,
+        help=f"Public IRI base that replaces {SOURCE_IRI_BASE} in the index "
+        "(default: $KG_PUBLIC_IRI_BASE or https://bdai.bike-csecu.com/knowledgegraph/).",
+    )
     args = parser.parse_args()
-    index_directory(Path(args.data_dir), Path(args.db), args.max_observations_per_file)
+    index_directory(Path(args.data_dir), Path(args.db), args.max_observations_per_file, args.iri_base)
     return 0
 
 

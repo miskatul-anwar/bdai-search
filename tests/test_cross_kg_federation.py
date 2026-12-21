@@ -22,10 +22,10 @@ from app.kg_linker import (
 from app.kg_store import KGStore
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "entity_torch.db"
-DISABILITY_ALL_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/disabilitytype/tbox#DisabilityTypeAll"
-SCHOOL_AGE_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/agegroup/tbox#SchoolAgeGroup"
-CHITTAGONG_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/geography/abox/ADM2#2015"
-ADM1_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
+DISABILITY_ALL_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/disabilitytype/tbox#DisabilityTypeAll"
+SCHOOL_AGE_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/agegroup/tbox#SchoolAgeGroup"
+CHITTAGONG_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/abox/ADM2#2015"
+ADM1_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
 
 
 @pytest.fixture(scope="module")
@@ -48,7 +48,7 @@ def client() -> TestClient:
 def test_kg_partition_and_label_helpers() -> None:
     assert kg_partition_of(DISABILITY_ALL_IRI, "datasets/socioeconomic/tbox.ttl") == "dimensions/disabilitytype"
     assert kg_partition_of(
-        "https://bike-csecu.com/knowledgegraph/datasets/socioeconomic/tbox#PopByAdm5ResAge",
+        "https://bdai.bike-csecu.com/knowledgegraph/datasets/socioeconomic/tbox#PopByAdm5ResAge",
         "datasets/socioeconomic/tbox.ttl",
     ) == "datasets/socioeconomic"
     assert kg_partition_of("https://example.org/x", "dimensions/sex/abox/Sex.ttl") == "dimensions/sex"

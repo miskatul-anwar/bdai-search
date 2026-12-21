@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app import main as app_main
 
-ADM1_IRI = "https://bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
+ADM1_IRI = "https://bdai.bike-csecu.com/knowledgegraph/dimensions/geography/tbox#ADM1"
 
 
 @pytest.fixture(scope="module")

@@ -163,3 +163,34 @@ def test_index_directory_caps_observations_and_populates_fts(tmp_path: Path) -> 
         assert [r[0] for r in fts_hits] == ["https://example.org/demo#Region"]
     finally:
         conn.close()
+
+
+def test_index_directory_rebases_source_iris_to_public_base(tmp_path: Path) -> None:
+    data_dir = tmp_path / "kg"
+    (data_dir / "dimensions" / "demo").mkdir(parents=True)
+    (data_dir / "dimensions" / "demo" / "tbox.ttl").write_text(
+        """
+@prefix demo: <https://bike-csecu.com/knowledgegraph/dimensions/demo/tbox#> .
+demo:ADM5
+    a <http://www.w3.org/2002/07/owl#Class> ;
+    <http://www.w3.org/2000/01/rdf-schema#subClassOf> demo:ADM4 ;
+    demo:note "https://bike-csecu.com/knowledgegraph/ stays as text" ;
+    <http://www.w3.org/2000/01/rdf-schema#label> "Union" .
+""",
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "test.db"
+    index_directory(data_dir, db_path, max_obs_per_file=0, iri_base="https://bdai.example.org/knowledgegraph/")
+
+    new = "https://bdai.example.org/knowledgegraph/dimensions/demo/tbox#"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ent = conn.execute("SELECT iri, namespace FROM entities").fetchall()
+        assert ent == [(new + "ADM5", new)]
+        triples = set(conn.execute("SELECT predicate, object, is_literal FROM triples").fetchall())
+        assert ("http://www.w3.org/2000/01/rdf-schema#subClassOf", new + "ADM4", 0) in triples
+        assert (new + "note", "https://bike-csecu.com/knowledgegraph/ stays as text", 1) in triples
+        assert not any("//bike-csecu.com/knowledgegraph/" in p for p, _, _ in triples)
+        assert not any("//bike-csecu.com/knowledgegraph/" in o for _, o, lit in triples if not lit)
+    finally:
+        conn.close()
