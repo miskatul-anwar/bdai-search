@@ -101,3 +101,69 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `POST` | `/api/ollama/unload` | Unload a model (`keep_alive: 0`) from shared GPU VRAM |
 
 > **Security Note:** Never commit `.env` or `SERVER.md`. Both are listed in `.gitignore`.
+
+---
+
+## KG Management (`/api/kg-admin`)
+
+A token-protected section for feeding the knowledge graph from outside the batch scripts
+(`app/kg_admin.py`, `app/kg_admin_api.py`). Set `KG_ADMIN_TOKEN` in `.env` to turn it on (no
+token = every route answers 503), then send `Authorization: Bearer <token>` or
+`X-KG-Admin-Token: <token>`.
+
+**Input formats:** Turtle, N-Triples, N-Quads, TriG, N3, JSON-LD, RDF/XML, or a simple JSON form:
+
+```json
+{"entities": [{"iri": "bdai:dimensions/sex/abox/Sex#9", "label": "Other",
+               "type": "qb4o:LevelMember",
+               "properties": {"qb4o:memberOf": {"iri": "bdai:dimensions/sex/tbox#Sex"}}}]}
+```
+
+IRIs under `https://bike-csecu.com/knowledgegraph/` are rewritten to the public BDAI base, as in the indexer.
+
+**Modes:**
+
+| Mode | Effect |
+|---|---|
+| `merge` | Add the input triples to the existing web; never removes anything. |
+| `patch` | For each (subject, predicate) in the input, replace the existing values. |
+| `replace` | Replace each input subject's outgoing triples with exactly the input's (from every file). |
+| `sync` | Make one source file's contribution (`source_file`) equal the input — the way to re-upload a new version of a `.ttl`. Other files' triples stay. |
+| `delete` | Remove the input triples that exist. |
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/kg-admin/status` | Index counts, embeddings, recent changesets, jobs |
+| `POST` | `/api/kg-admin/validate` | Parse and report issues (no type/label, unknown predicates, dangling links, blank nodes) |
+| `POST` | `/api/kg-admin/diff` | Per-entity diff of what `mode` would change (labels/kinds before → after) |
+| `POST` | `/api/kg-admin/compare` | Diff two KG documents against each other (no DB) |
+| `POST` | `/api/kg-admin/apply` | Apply input as a changeset (`dry_run` = validate + diff only), then embed + link |
+| `POST` | `/api/kg-admin/entity` | Create / update one entry from the simple JSON form (default `patch`) |
+| `GET` | `/api/kg-admin/entity?iri=` | Raw triples with source files, incoming-link count, change history |
+| `GET` | `/api/kg-admin/entity/export?iri=&format=` | One entry as Turtle / nt / json-ld / xml, ready to edit and re-apply |
+| `DELETE` | `/api/kg-admin/entity?iri=&cascade=` | Remove an entry (and, with cascade, links pointing at it) |
+| `GET` | `/api/kg-admin/changesets` | Change log (filter by `subject`) |
+| `GET` | `/api/kg-admin/changesets/{id}` | One changeset with its add/remove ops |
+| `POST` | `/api/kg-admin/changesets/{id}/revert` | Undo a changeset (409 if later changesets touch the same entities, unless `force`) |
+| `POST` | `/api/kg-admin/changesets/replay` | Re-apply the log after a full re-index wiped admin edits |
+| `GET` | `/api/kg-admin/sources` | Source files and triple counts (targets for `sync`) |
+| `POST` | `/api/kg-admin/embed` | (Re-)embed given IRIs, or those missing a vector, and link them into the web |
+| `POST` | `/api/kg-admin/relink` | Rebuild all cross-KG links with the full linker (background job) |
+| `GET` | `/api/kg-admin/jobs/{id}` | Embedding / relink job status |
+
+Changes are searchable as soon as a changeset commits. After a change, the touched entities are
+embedded through the Ollama tunnel (a background job unless `wait_for_embedding`). They are written
+into `kg_embeddings.npz` and linked to their nearest neighbours in *other* KG partitions
+(`cross_kg_links`, method `incremental:cosine`). If the tunnel is down, the KG change still stands
+and the job reports the error; retry it with `/embed`.
+
+The change log lives in `KG_ADMIN_DB_PATH` (default `data/kg_admin.db`), apart from the index,
+so it survives `scripts/index_kg.py`. Run `/changesets/replay` after a re-index to restore admin
+edits. Blank nodes get new IDs on every parse, so diffs list them separately
+(`blank_node_triples_*`): their churn is not a real change.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/kg-admin/apply \
+  -H "Authorization: Bearer $KG_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"content": "<https://bdai.bike-csecu.com/knowledgegraph/x#A> <http://www.w3.org/2000/01/rdf-schema#label> \"A\" .", "mode": "merge", "dry_run": true}'
+```

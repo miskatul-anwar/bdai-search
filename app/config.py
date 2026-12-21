@@ -27,6 +27,8 @@ class Settings:
     db_path: Path
     embeddings_path: Path
     frontend_dist_dir: Path
+    kg_admin_token: str = ""
+    kg_admin_db_path: Path = PROJECT_ROOT / "data" / "kg_admin.db"
 
     @property
     def ollama_base_url(self) -> str:
@@ -53,6 +55,8 @@ def load_settings() -> Settings:
         db_path=_resolve_path(os.getenv("DB_PATH", ""), "data/entity_torch.db"),
         embeddings_path=_resolve_path(os.getenv("EMBEDDINGS_PATH", ""), "data/kg_embeddings.npz"),
         frontend_dist_dir=PROJECT_ROOT / "frontend" / "dist",
+        kg_admin_token=os.getenv("KG_ADMIN_TOKEN", "").strip(),
+        kg_admin_db_path=_resolve_path(os.getenv("KG_ADMIN_DB_PATH", ""), "data/kg_admin.db"),
     )
 
 

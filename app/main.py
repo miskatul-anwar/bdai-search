@@ -13,6 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.kg_admin import KGAdmin
+from app.kg_admin_api import build_router as build_kg_admin_router
 from app.kg_store import KGStore
 from app.ollama_client import OllamaClient
 from app.tunnel import SSHOllamaTunnel
@@ -20,6 +22,13 @@ from app.tunnel import SSHOllamaTunnel
 tunnel = SSHOllamaTunnel(settings)
 ollama = OllamaClient(settings, tunnel)
 kg_store = KGStore(settings.db_path, settings.embeddings_path)
+kg_admin = KGAdmin(
+    db_path=settings.db_path,
+    admin_db_path=settings.kg_admin_db_path,
+    embeddings_path=settings.embeddings_path,
+    embed_model=settings.ollama_embed_model,
+    on_embeddings_changed=kg_store.reload_embeddings,
+)
 
 
 @asynccontextmanager
@@ -298,6 +307,16 @@ async def api_ollama_embed(body: EmbedRequest) -> dict[str, Any]:
         }
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Ollama embed failed: {exc}") from exc
+
+
+# --- KG management section (/api/kg-admin, token-protected) ---
+
+
+async def _embed_documents(texts: list[str]) -> list[list[float]]:
+    return await ollama.embed(texts, keep_alive="2m", timeout=180.0)
+
+
+app.include_router(build_kg_admin_router(kg_admin, settings.kg_admin_token, _embed_documents))
 
 
 # --- Built React Frontend Serving ---

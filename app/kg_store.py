@@ -91,6 +91,13 @@ class KGStore:
             self._emb_iris = []
             return False
 
+    def reload_embeddings(self) -> None:
+        """Drop the cached vectors so the next search reloads the embeddings file."""
+        self._emb_loaded = False
+        self._emb_vectors = None
+        self._emb_iris = []
+        self._emb_model = None
+
     def vector_search(
         self,
         query_embedding: list[float],
