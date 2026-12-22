@@ -94,6 +94,7 @@ MAX_DETAIL_ENTITIES = 500
 MAX_DETAIL_TRIPLES = 200
 MAX_INPUT_TRIPLES = 500_000
 EMBED_BATCH = 16
+EMBED_EXCLUDED_SOURCES = ("dimensions/geography/abox/ADM4.ttl", "dimensions/geography/abox/ADM5.ttl")
 _SQL_CHUNK = 400
 _ABSOLUTE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 
@@ -407,7 +408,9 @@ class KGAdmin:
 
     def _read_conn(self) -> sqlite3.Connection:
         self._require_db()
-        conn = sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, check_same_thread=False)
+        conn = sqlite3.connect(
+            f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=30, check_same_thread=False
+        )
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -417,6 +420,8 @@ class KGAdmin:
         conn.row_factory = sqlite3.Row
         self.admin_db_path.parent.mkdir(parents=True, exist_ok=True)
         conn.execute("ATTACH DATABASE ? AS adm", (str(self.admin_db_path),))
+        # WAL so History/list reads never fail with "database is locked" during a long apply.
+        conn.execute("PRAGMA adm.journal_mode=WAL")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS adm.kg_changesets (
@@ -453,7 +458,9 @@ class KGAdmin:
     def _admin_read_conn(self) -> sqlite3.Connection | None:
         if not self.admin_db_path.exists():
             return None
-        conn = sqlite3.connect(f"file:{self.admin_db_path.resolve()}?mode=ro", uri=True, check_same_thread=False)
+        conn = sqlite3.connect(
+            f"file:{self.admin_db_path.resolve()}?mode=ro", uri=True, timeout=30, check_same_thread=False
+        )
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -657,7 +664,12 @@ class KGAdmin:
             existing = self._existing_triples(conn, list(by_subject))
         finally:
             conn.close()
-        return self._plan_from(mode, by_subject, existing)
+        plan = self._plan_from(mode, by_subject, existing)
+        if source_file and source_file.strip():
+            # Tag added triples with their real file (e.g. when a large file is ingested in parts),
+            # so provenance, partitioning and a later sync of that file all see them correctly.
+            plan.add_source = source_file.strip()
+        return plan
 
     def _plan_sync(self, by_subject: dict[str, list[PO]], source_file: str) -> Plan:
         conn = self._read_conn()
@@ -933,8 +945,10 @@ class KGAdmin:
             )
             n_add = sum(1 for op in ops if op[2] == "add")
             n_rm = len(ops) - n_add
-            entity_delta = self._refresh_entities(conn, plan.touched, tag)
+            entity_delta = self._refresh_entities(conn, plan.touched, plan.add_source or tag)
             self._bump_stats(conn, n_add - n_rm, entity_delta)
+            if any(not op[7].startswith("admin/") for op in ops):
+                self._recount_files(conn)
             conn.execute(
                 """
                 INSERT INTO adm.kg_changesets
@@ -1060,6 +1074,16 @@ class KGAdmin:
             "INSERT INTO stats (key, value) VALUES ('admin_updated_at', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (_now(),),
+        )
+
+    @staticmethod
+    def _recount_files(conn: sqlite3.Connection) -> None:
+        """Keep `files_indexed` true to the triples; hand-made admin edits are not files."""
+        conn.execute(
+            "INSERT INTO stats (key, value) "
+            "SELECT 'files_indexed', CAST(COUNT(DISTINCT source_file) AS TEXT) FROM triples "
+            "WHERE source_file NOT LIKE 'admin/%' "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
         )
 
     # ---------------- changesets ----------------
@@ -1282,6 +1306,7 @@ class KGAdmin:
             )
             delta = self._refresh_entities(conn, plan.touched, default_source)
             self._bump_stats(conn, len(rows_in) - n_rm, delta)
+            self._recount_files(conn)
             conn.execute("COMMIT")
         except Exception:
             if conn.in_transaction:
@@ -1351,7 +1376,10 @@ class KGAdmin:
         }
 
     def missing_embeddings(self, limit: int = 500) -> list[str]:
-        """Embeddable entities (non-observation HTTP IRIs) that have no vector yet; admin-added first."""
+        """Embeddable entities that have no vector yet; admin-added first.
+
+        Same scope as scripts/embed_kg.py: no observations, no blank nodes, and none of the
+        ~70k fine-grained ADM4/ADM5 geography members."""
         iris, _, _ = self._load_embeddings()
         have = set(iris)
         conn = self._read_conn()
@@ -1359,7 +1387,9 @@ class KGAdmin:
             out: list[str] = []
             for r in conn.execute(
                 "SELECT iri FROM entities WHERE kind != 'Observation' AND iri LIKE 'http%' "
-                "ORDER BY (source_file LIKE 'admin/%') DESC, rowid DESC"
+                "AND source_file NOT IN (?, ?) "
+                "ORDER BY (source_file LIKE 'admin/%') DESC, rowid DESC",
+                EMBED_EXCLUDED_SOURCES,
             ):
                 if r[0] not in have:
                     out.append(r[0])

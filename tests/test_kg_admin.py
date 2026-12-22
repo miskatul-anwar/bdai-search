@@ -468,3 +468,65 @@ def test_api_errors(client: TestClient) -> None:
     assert client.get("/api/kg-admin/changesets/nope", headers=H).status_code == 404
     assert client.delete("/api/kg-admin/entity", params={"iri": BASE + "missing"}, headers=H).status_code == 404
     assert client.post("/api/kg-admin/relink", headers=H).status_code == 409  # no embeddings yet
+
+
+def test_merge_parts_keep_source_file_and_empty_index(tmp_path: Path) -> None:
+    from scripts.index_kg import create_empty_index
+
+    db = tmp_path / "empty.db"
+    create_empty_index(db)
+    with pytest.raises(SystemExit):
+        create_empty_index(db)  # never overwrites
+    store = KGStore(db, tmp_path / "e.npz")
+    admin = KGAdmin(db, tmp_path / "a.db", tmp_path / "e.npz")
+    assert store.get_stats()["total_entities"] == 0
+
+    sf = "dimensions/sex/abox/Sex.ttl"
+    part1 = _ttl(f'<{SEX}1> a qb4o:LevelMember ; rdfs:label "Male" .')
+    part2 = _ttl(f'<{SEX}2> a qb4o:LevelMember ; rdfs:label "Female" .')
+    for part in (part1, part2):
+        admin.apply(parse_input(part), "merge", source_file=sf)
+    assert {s["source_file"] for s in admin.list_sources()} == {sf}
+    assert store.get_entity(SEX + "2")["label"] == "Female"
+    assert store.get_stats()["total_entities"] == 2
+    assert store.get_stats()["files_indexed"] == 1  # two parts, one file
+    # the parts together now behave like the whole file: syncing it is a no-op
+    whole = _ttl(f'<{SEX}1> a qb4o:LevelMember ; rdfs:label "Male" .\n<{SEX}2> a qb4o:LevelMember ; rdfs:label "Female" .')
+    assert admin.diff(parse_input(whole), "sync", source_file=sf)["summary"]["has_changes"] is False
+
+
+def test_search_matches_words_in_any_script(env) -> None:
+    from app.kg_store import sanitize_fts_query
+
+    assert sanitize_fts_query("মোবাইল ব্রডব্যান্ড") == '"মোবাইল"* AND "ব্রডব্যান্ড"*'
+    assert sanitize_fts_query("a:b/c#d-e_f") == '"a"* AND "b"* AND "c"* AND "d"* AND "e_f"*'
+
+
+def test_missing_embeddings_skips_fine_grained_geography(env) -> None:
+    admin, _, _ = env
+    admin.apply(
+        parse_input(_ttl(f'<{BASE}dimensions/geography/abox/ADM5#1> a qb4o:LevelMember ; rdfs:label "Ward 1" .')),
+        "merge",
+        source_file="dimensions/geography/abox/ADM5.ttl",
+    )
+    missing = admin.missing_embeddings()
+    assert BASE + "dimensions/geography/abox/ADM5#1" not in missing
+    assert SEX + "1" in missing
+
+
+def test_change_log_readable_while_a_write_is_open(env) -> None:
+    import sqlite3
+
+    admin, _, _ = env
+    conn = admin._write_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO adm.kg_changesets (id, created_at, mode, source) VALUES ('pending', 'now', 'merge', 'x')"
+        )
+        # a reader must not hit "database is locked" while the write transaction is open
+        assert admin.list_changesets()["total"] == 0  # sees the last committed state, not the open write
+    finally:
+        conn.execute("ROLLBACK")
+        conn.close()
+    assert sqlite3.connect(admin.admin_db_path).execute("PRAGMA journal_mode").fetchone()[0] == "wal"

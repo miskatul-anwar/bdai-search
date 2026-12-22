@@ -47,6 +47,7 @@ def _dummy_settings(tmp_path: Path, **overrides) -> Settings:
         ("- First item\n2. Second item\n* Sex", "Sex", ["First item", "Second item"]),
         ("", "ADM", []),
         ("[]", "ADM", []),
+        ('[", toilet type", "sanitary,", ","]', "sanit", ["toilet type", "sanitary"]),
     ],
 )
 def test_parse_suggestions(raw: str, prefix: str, expected: list[str]) -> None:

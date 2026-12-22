@@ -213,19 +213,24 @@ class OllamaClient:
             return []
 
     @staticmethod
+    def _clean_suggestion(text: Any) -> str:
+        """Drop the quotes and list punctuation models leave around a suggestion (', toilet type')."""
+        return str(text).strip(" \t\r\n\"',;:-")
+
+    @staticmethod
     def _parse_suggestions(raw: str, prefix: str) -> list[str]:
         match = JSON_ARRAY_RE.search(raw)
         if match:
             try:
                 parsed = json.loads(match.group(0))
                 if isinstance(parsed, list):
-                    cleaned = [str(x).strip().strip('"').strip("'") for x in parsed if str(x).strip()]
-                    return [c for c in cleaned if c.lower() != prefix.strip().lower() and len(c) <= 80]
+                    cleaned = [OllamaClient._clean_suggestion(x) for x in parsed]
+                    return [c for c in cleaned if c and c.lower() != prefix.strip().lower() and len(c) <= 80]
             except json.JSONDecodeError:
                 pass
         lines: list[str] = []
         for line in raw.splitlines():
-            s = re.sub(r"^\s*[-*\d.)]+\s*", "", line).strip().strip('"').strip("'")
+            s = OllamaClient._clean_suggestion(re.sub(r"^\s*[-*\d.)]+\s*", "", line))
             if s and len(s) <= 80 and s.lower() != prefix.strip().lower():
                 lines.append(s)
         return lines

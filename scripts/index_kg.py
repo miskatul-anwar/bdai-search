@@ -633,9 +633,49 @@ def main() -> int:
         help=f"Public IRI base that replaces {SOURCE_IRI_BASE} in the index "
         "(default: $KG_PUBLIC_IRI_BASE or https://bdai.bike-csecu.com/knowledgegraph/).",
     )
+    parser.add_argument(
+        "--empty",
+        action="store_true",
+        help="Create an empty index (schema only) to fill through /api/kg-admin instead of from files.",
+    )
     args = parser.parse_args()
+    if args.empty:
+        create_empty_index(Path(args.db))
+        print(f"Created empty KG index at {args.db}", flush=True)
+        return 0
     index_directory(Path(args.data_dir), Path(args.db), args.max_observations_per_file, args.iri_base)
     return 0
+
+
+def create_empty_index(db_path: Path) -> None:
+    """Schema, indexes and zeroed stats, with no data. Refuses to overwrite an existing index."""
+    if db_path.exists():
+        raise SystemExit(f"{db_path} already exists; move it away first.")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        create_schema(conn)
+        conn.executescript(
+            """
+            CREATE INDEX idx_triples_subject ON triples(subject);
+            CREATE INDEX idx_triples_object ON triples(object);
+            CREATE INDEX idx_entities_local_lower ON entities(local_name COLLATE NOCASE);
+            CREATE INDEX idx_entities_kind ON entities(kind);
+            """
+        )
+        conn.executemany(
+            "INSERT INTO stats (key, value) VALUES (?, ?)",
+            [
+                ("total_entities", "0"),
+                ("total_triples", "0"),
+                ("files_indexed", "0"),
+                ("total_observations", "0"),
+                ("indexed_at", datetime.now(timezone.utc).isoformat()),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

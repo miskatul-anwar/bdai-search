@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from rdflib import Graph, Literal
 
+from app.kg_admin import parse_input
 from scripts.index_kg import index_directory, iter_turtle_blocks, parse_with_rdflib_fallback
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -82,10 +83,26 @@ def test_indexed_db_has_no_trailing_dot_iri_corruption() -> None:
             "SELECT subject, predicate, object FROM triples WHERE is_literal = 0 AND object LIKE '%.' LIMIT 5"
         ).fetchall()
         assert bad_objs == [], f"Found corrupted trailing-dot object IRIs: {bad_objs}"
-        tbox_count = conn.execute(
-            "SELECT COUNT(*) FROM triples WHERE source_file = 'datasets/socioeconomic/tbox.ttl'"
+        # Every fact of the file is indexed. Merging files skips a triple another file already
+        # brought in, so named triples may be credited to either; blank nodes are never shared.
+        rel = "datasets/socioeconomic/tbox.ttl"
+        parsed = parse_input((KG_DIR / rel).read_text(encoding="utf-8"), filename=rel)
+        assert len(set(parsed.triples)) == 1595
+        named = {t for t in parsed.triples if "://" in t[0] and (t[3] or "://" in t[2])}
+        missing = [
+            t
+            for t in named
+            if not conn.execute(
+                "SELECT 1 FROM triples WHERE subject = ? AND predicate = ? AND object = ? AND is_literal = ?", t
+            ).fetchone()
+        ]
+        assert missing == []
+        blank = conn.execute(
+            "SELECT COUNT(*) FROM triples WHERE source_file = ? "
+            "AND (subject NOT LIKE '%://%' OR (is_literal = 0 AND object NOT LIKE '%://%'))",
+            (rel,),
         ).fetchone()[0]
-        assert tbox_count == 1595, f"Expected exact 1595 socioeconomic tbox triples, got {tbox_count}"
+        assert blank == len(set(parsed.triples)) - len(named)
     finally:
         conn.close()
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,6 @@ import numpy as np
 from app.kg_linker import kg_label_of, kg_partition_of
 
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
-FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 BNODE_GEN_RE = re.compile(r"^n[0-9a-f]{24,}b(\d+)$")
 KIND_ORDER = ("Class", "Property", "Dataset", "LevelMember", "Observation", "Entity")
 
@@ -38,9 +38,25 @@ def split_iri(iri: str) -> tuple[str, str]:
     return "", iri
 
 
+def _fts_tokens(raw: str) -> list[str]:
+    """Word runs in any script: letters, digits and combining marks (Bengali vowel signs are
+    marks, so splitting on them would break words), plus '_'. Everything else separates."""
+    tokens: list[str] = []
+    cur: list[str] = []
+    for ch in raw:
+        if ch == "_" or unicodedata.category(ch)[0] in "LNM":
+            cur.append(ch)
+        elif cur:
+            tokens.append("".join(cur))
+            cur = []
+    if cur:
+        tokens.append("".join(cur))
+    return tokens
+
+
 def sanitize_fts_query(raw: str) -> str:
     """Turn arbitrary text (including IRIs with :, /, #, -) into safe FTS5 token queries."""
-    tokens = FTS_TOKEN_RE.findall(raw)
+    tokens = _fts_tokens(raw)
     if not tokens:
         return ""
     # Deduplicate while preserving order; limit to 8 tokens
