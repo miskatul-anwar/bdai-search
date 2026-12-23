@@ -22,6 +22,7 @@ entity-torch/
 │   ├── config.py           # Environment config loader
 │   ├── tunnel.py           # Zero-trace SSH -N -L tunnel manager
 │   ├── ollama_client.py    # Async Ollama API proxy & AI overview/completions
+│   ├── analytics.py        # Computed totals, rankings and comparisons over observations
 │   ├── kg_store.py         # Hybrid IRI + FTS5 + 3D neighborhood graph store
 │   └── main.py             # FastAPI app + SPA static serving
 └── frontend/               # React + TypeScript + Vite + Tailwind + Three.js
@@ -94,6 +95,8 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `GET` | `/api/entity?iri=` | Full entity triples and 3D neighborhood graph payload |
 | `GET` | `/api/triples?q=&limit=` | Triple search across subject/predicate/object |
 | `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `qwen4:latest` from KG data only |
+| `GET` | `/api/analytics/catalog` | Datasets, measures and levels that can be calculated on |
+| `POST` | `/api/analytics/query` | Run a structured calculation (no AI needed) |
 | `GET` | `/api/ollama/health` | SSH tunnel health and remote model availability |
 | `GET` | `/api/ollama/models` | List models available on the remote Ollama server |
 | `POST` | `/api/ollama/generate` | Proxy `/api/generate` through the SSH tunnel |
@@ -101,6 +104,31 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `POST` | `/api/ollama/unload` | Unload a model (`keep_alive: 0`) from shared GPU VRAM |
 
 > **Security Note:** Never commit `.env` or `SERVER.md`. Both are listed in `.gitignore`.
+
+---
+
+## Analytics
+
+Questions such as "Which district has the most households with electricity?" are calculated, not
+guessed (`app/analytics.py`):
+
+1. The model turns the question into a plan: dataset, measure, grouping, filters.
+2. The plan is checked against the catalog and computed in Python over every matching observation.
+3. The model words the result. If its text contains a number that was not computed, it is replaced by
+   a plain generated sentence. The table and caveats always come from the code.
+
+`/api/ai/overview` and `/api/ai/followup` do this automatically and add an `analytics` field with the
+rows. If no usable plan comes back, they give the normal search-grounded answer. Follow-ups about a
+focused entity (`entity_iri`) always use the search-grounded answer.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/analytics/query -H "Content-Type: application/json" \
+  -d '{"dataset": "HouseByAdm5ResElectricity", "group_by": ["ADM2"], "order": "asc", "limit": 5}'
+```
+
+Limits: only datasets whose observations are indexed can be used, and capping them with
+`--max-observations-per-file` makes totals incomplete (use `0`). Rates, forecasts and recommendations
+are declined because the data has no overall totals or dates.
 
 ---
 

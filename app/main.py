@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
@@ -10,8 +12,10 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from app import analytics
+from app.analytics import AnalyticsEngine, AnalyticsError, AnalyticsPlan
 from app.config import settings
 from app.kg_admin import KGAdmin
 from app.kg_admin_api import build_router as build_kg_admin_router
@@ -19,9 +23,12 @@ from app.kg_store import KGStore
 from app.ollama_client import OllamaClient
 from app.tunnel import SSHOllamaTunnel
 
+log = logging.getLogger(__name__)
+
 tunnel = SSHOllamaTunnel(settings)
 ollama = OllamaClient(settings, tunnel)
 kg_store = KGStore(settings.db_path, settings.embeddings_path)
+analytics_engine = AnalyticsEngine(settings.db_path)
 kg_admin = KGAdmin(
     db_path=settings.db_path,
     admin_db_path=settings.kg_admin_db_path,
@@ -31,10 +38,19 @@ kg_admin = KGAdmin(
 )
 
 
+def _warm_analytics() -> None:
+    try:
+        analytics_engine.ensure_loaded()
+    except Exception as exc:
+        log.warning("Analytics preload failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Start SSH tunnel to remote Ollama in a worker thread so startup never blocks
     await asyncio.to_thread(tunnel.start)
+    # Reading the observations takes a few seconds (longer on a cold disk), so do it before the first question
+    threading.Thread(target=_warm_analytics, name="analytics-preload", daemon=True).start()
     try:
         yield
     finally:
@@ -187,9 +203,93 @@ async def api_triples(
     return {"query": q, "total": len(rows), "triples": rows}
 
 
+# --- Analytics: computed answers over qb:Observation records ---
+
+
+@app.get("/api/analytics/catalog")
+async def api_analytics_catalog() -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(analytics_engine.catalog)
+    except AnalyticsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/analytics/query")
+async def api_analytics_query(plan: AnalyticsPlan) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(analytics_engine.run, plan)
+    except AnalyticsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+async def _analytics_answer(questions: list[str], model: str | None) -> dict[str, Any] | None:
+    """Answer the last question by calculation, or return None to use the search-grounded answer."""
+    question = questions[-1]
+    # An earlier analytical question makes a short follow-up ("and in Khulna?") analytical too.
+    if not any(analytics.looks_analytical(q) for q in questions[-2:]):
+        return None
+    try:
+        catalog = await asyncio.to_thread(analytics_engine.catalog)
+        if not catalog["datasets"]:
+            return None
+        raw = await ollama.plan_analytics(questions[-4:], catalog, model=model)
+        intent = raw.get("intent")
+        if intent == "unsupported" and raw.get("reason") in analytics.UNSUPPORTED:
+            return {"text": analytics.UNSUPPORTED[raw["reason"]], "result": None, "citations": [], "follow_ups": []}
+        if intent != "compute":
+            return None
+        plan = AnalyticsPlan.model_validate({k: v for k, v in raw.items() if v is not None})
+    except (ValidationError, ValueError) as exc:
+        log.info("No usable analytics plan: %s", exc)
+        return None
+    except Exception as exc:
+        log.warning("Analytics planning failed: %s", exc)
+        return None
+
+    try:
+        result = await asyncio.to_thread(analytics_engine.run, plan)
+    except AnalyticsError as exc:
+        return {"text": str(exc), "result": None, "citations": [], "follow_ups": []}
+
+    explanation: str | None = None
+    try:
+        explanation = await ollama.explain_analytics(question, result, model=model)
+        if not analytics.numbers_are_grounded(explanation, result, question):
+            log.info("Discarded an explanation containing figures that were not computed")
+            explanation = None
+    except Exception as exc:
+        log.warning("Analytics explanation failed: %s", exc)
+
+    citations = [{"label": result["dataset"], "iri": result["dataset_iri"], "kind": "Dataset"}]
+    for row in result["rows"][:7]:
+        # The most specific unit in the row; with two groupings that is the second one.
+        if row["iris"]:
+            citations.append(
+                {"label": list(row["group"].values())[-1], "iri": row["iris"][-1], "kind": "LevelMember"}
+            )
+    unique = list({c["iri"]: c for c in citations}.values())
+    return {
+        "text": analytics.render(result, explanation),
+        "result": result,
+        "citations": unique,
+        "follow_ups": analytics.follow_ups(result, catalog),
+    }
+
+
 @app.post("/api/ai/overview")
 async def api_ai_overview(body: OverviewRequest) -> dict[str, Any]:
     q_trim = body.query.strip()
+    computed = await _analytics_answer([q_trim], body.model) if q_trim else None
+    if computed:
+        return {
+            "query": body.query,
+            "model": body.model or settings.ollama_model,
+            "text": computed["text"],
+            "citations": computed["citations"],
+            "follow_ups": computed["follow_ups"],
+            "total_duration_ms": None,
+            "analytics": computed["result"],
+        }
     q_emb = await ollama.embed_query(q_trim) if (q_trim and q_trim != "*" and "://" not in q_trim) else None
     kg_res = await asyncio.to_thread(kg_store.search, body.query, None, 10, 0, q_emb, None, True)
     try:
@@ -211,6 +311,20 @@ async def api_ai_followup(body: FollowUpRequest) -> dict[str, Any]:
     )
     if not latest_user:
         raise HTTPException(status_code=422, detail="At least one user message is required")
+
+    # A question about a focused entity needs that entity's facts, so it keeps the search-grounded path.
+    if not body.entity_iri:
+        asked = [m.content.strip() for m in body.messages if m.role == "user" and m.content.strip()]
+        computed = await _analytics_answer(asked, body.model)
+        if computed:
+            return {
+                "model": body.model or settings.ollama_model,
+                "answer": computed["text"],
+                "citations": computed["citations"],
+                "follow_ups": computed["follow_ups"],
+                "total_duration_ms": None,
+                "analytics": computed["result"],
+            }
 
     q_emb = (
         await ollama.embed_query(latest_user)

@@ -112,6 +112,7 @@ class OllamaClient:
         keep_alive: str | int | None = None,
         think: bool | None = None,
         timeout: float = 60.0,
+        fmt: str | None = None,
     ) -> dict[str, Any]:
         if not self._tunnel.ensure_connected():
             raise RuntimeError(self._tunnel.last_error or "SSH Ollama tunnel unavailable")
@@ -123,6 +124,8 @@ class OllamaClient:
         }
         if system:
             payload["system"] = system
+        if fmt:
+            payload["format"] = fmt
         if options:
             payload["options"] = options
         if think is not None:
@@ -280,6 +283,81 @@ class OllamaClient:
                     ]
 
         return answer, follow_ups[:3]
+
+    async def plan_analytics(
+        self,
+        questions: list[str],
+        catalog: dict[str, Any],
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Translate the latest question into an analytics plan. The plan is untrusted input."""
+        system = (
+            "You turn questions about a statistical database into a JSON plan. You never answer the question.\n"
+            "Reply with ONE JSON object in one of these forms:\n"
+            '1. {"intent":"compute","dataset":"...","measure":"...","aggregate":"sum|avg|count",'
+            '"group_by":["LEVEL"],"filters":[{"level":"LEVEL","values":["name"]}],"order":"desc|asc","limit":10}\n'
+            '2. {"intent":"unsupported","reason":"rate|forecast|recommendation"}\n'
+            '3. {"intent":"lookup"}\n\n'
+            "Rules:\n"
+            "- Use only datasets, measures and levels from the catalog. If the topic matches a dataset listed under "
+            "datasets_without_records, still use form 1 with that dataset name.\n"
+            "- aggregate is sum unless the question asks for an average per record or the number of records.\n"
+            "- group_by has 0 to 2 levels. Leave it empty for a single total. To compare named places, filter to "
+            "them and group by the same level.\n"
+            "- A place's level: ADM1 division, ADM2 district, ADM3 upazila/thana, ADM4 union/ward, ADM5 "
+            "mouza/mahalla. If a name is both a division and a district and the question doesn't say, use ADM2.\n"
+            "- order is desc for most/highest, asc for least/lowest. limit is how many rows to show: 1-50, default "
+            "10, and enough to show every group when the question asks for a full breakdown.\n"
+            "- unsupported/rate: asks what percentage or rate of all households have something. Share of the "
+            "recorded total is NOT a rate; use form 1.\n"
+            "- unsupported/forecast: asks about the future. unsupported/recommendation: asks what someone should do.\n"
+            "- lookup: anything else, such as definitions, what a dataset contains, or topics not in the catalog."
+        )
+        earlier = "\n".join(f"- {q}" for q in questions[:-1])
+        prompt = (
+            f"Catalog:\n{json.dumps(catalog, ensure_ascii=False)}\n\n"
+            + (f"Earlier questions, for context only:\n{earlier}\n\n" if earlier else "")
+            + f"Question: {questions[-1]}\n\nJSON plan:"
+        )
+        data = await self.generate(
+            prompt=prompt,
+            model=model,
+            system=system,
+            options={"num_predict": 300, "temperature": 0, "num_ctx": 8192},
+            think=False,
+            timeout=60.0,
+            fmt="json",
+        )
+        plan = json.loads(data.get("response") or "")
+        if not isinstance(plan, dict):
+            raise ValueError("analytics plan is not a JSON object")
+        return plan
+
+    async def explain_analytics(
+        self,
+        question: str,
+        result: dict[str, Any],
+        model: str | None = None,
+    ) -> str:
+        """Two or three sentences of prose about figures that have already been computed."""
+        facts = {k: v for k, v in result.items() if k not in ("rows", "dataset_iri")}
+        facts["rows"] = [{k: v for k, v in r.items() if k != "iris"} for r in result["rows"]]
+        system = (
+            "You explain a computed table to a non-technical reader in 2-3 plain sentences, in the language of the "
+            "question. Lead with the direct answer. Copy numbers exactly as given, in full; never round, convert, "
+            "add, subtract or estimate. Use nothing beyond the data: no causes, predictions or advice. "
+            "If the notes say the figures are counts and not a rate, don't describe them as access, coverage or "
+            "a rate. Don't list the rows; the table is shown separately."
+        )
+        data = await self.generate(
+            prompt=f"Question: {question}\n\nComputed data:\n{json.dumps(facts, ensure_ascii=False)}\n\nExplanation:",
+            model=model,
+            system=system,
+            options={"num_predict": 220, "temperature": 0.1, "num_ctx": 8192},
+            think=False,
+            timeout=60.0,
+        )
+        return (data.get("response") or "").strip()
 
     async def generate_overview(
         self,
