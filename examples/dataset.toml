@@ -1,0 +1,59 @@
+# One dataset = one knowledge graph partition: datasets/<name>. Paths are relative to this file.
+# Leave out any section you do not need. Build with: uv run python scripts/build_kg.py <this file>
+name = "river-health"
+title = "River health"
+
+# --- Tables: .csv, .tsv, .xlsx, or a database -------------------------------------------------
+[[tables]]                                   # statistics: one QB4OLAP observation per row
+name = "HouseholdsByDistrict"
+path = "households.csv"
+title = "Households by district and year"
+[tables.dimensions.district]                 # link to members that are already in the KG
+column = "District"
+members = "dimensions/geography/abox/ADM2"
+aliases = { Chattogram = "Chittagong" }      # spelling in your file = spelling in the KG
+[tables.dimensions.upazila]
+column = "Upazila"
+members = "dimensions/geography/abox/ADM3"
+parent = "district"                          # tells apart upazilas that share a name
+[tables.dimensions.year]                     # no 'members': a new level is created
+column = "Year"
+[tables.measures.households]
+column = "Households"
+unit = "households"
+
+[[tables]]                                   # things: one entity per row
+name = "Stations"
+url_env = "RIVER_DB_URL"                     # variable holding the SQLAlchemy URL; use a read-only account
+table = "stations"                           # or: query = "SELECT ..."
+mode = "entities"
+class = "Monitoring station"
+key = "id"
+label = "name"
+properties = { river = "river" }
+[tables.links.district]
+property = "in district"
+members = "dimensions/geography/abox/ADM2"
+
+# --- Maps: shapefile, GeoJSON, GeoPackage, KML ------------------------------------------------
+[[maps]]
+name = "FloodZones"
+path = "flood_zones.shp"                     # keep the .prj, .dbf and .shx files beside it
+class = "Flood zone"
+label = "NAME"
+key = "ID"
+boundary = true                              # photos and other layers are linked to the zone they are in
+
+# --- Photos and documents ---------------------------------------------------------------------
+[[images]]
+path = "photos/**/*.jpg"
+location = "area"                            # "area" = zone only, "exact" = publish coordinates, "none"
+
+[[documents]]                                # .pdf, .docx, .txt, .md
+path = "reports/**/*.pdf"
+
+[mentions]                                   # link passages to these names when they appear in the text
+members = ["dimensions/geography/abox/ADM2"]
+
+# [claims.relations]                         # needs --claims-model; results are marked "unreviewed"
+# "flows into" = "The first river flows into the second"

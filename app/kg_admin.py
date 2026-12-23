@@ -19,6 +19,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -28,6 +29,9 @@ from app.kg_linker import kg_partition_of
 from scripts.index_kg import (
     KIND_MAP,
     KIND_PRIORITY,
+    PASSAGE_SOURCE_GLOB,
+    PASSAGE_TEXT,
+    PASSAGE_TEXT_LIMIT,
     PUBLIC_IRI_BASE,
     RDF_TYPE,
     RDFS_LABEL,
@@ -325,7 +329,9 @@ def compute_entity_row(iri: str, rows: Iterable[PO]) -> EntityRow:
             if lp > 0 and text:
                 if lp > prio or (lp == prio and prio > 0 and label_rank(local, text) > label_rank(local, label)):
                     label, prio = text, lp
-            if lit_len < 400 and text:
+            if pred == PASSAGE_TEXT:
+                lits.append(text[:PASSAGE_TEXT_LIMIT])
+            elif lit_len < 400 and text:
                 snippet = text[:120]
                 lits.append(snippet)
                 lit_len += len(snippet) + 1
@@ -1322,7 +1328,12 @@ class KGAdmin:
         conn = self._read_conn()
         try:
             rows = self._entity_rows(conn, iris)
-            eligible = [i for i in iris if i in rows and rows[i]["kind"] != "Observation" and i.startswith("http")]
+            eligible = [
+                i for i in iris
+                if i in rows and rows[i]["kind"] != "Observation" and i.startswith("http")
+                # Passages live in the passage vector store: scripts/embed_passages.py.
+                and not fnmatchcase(rows[i]["source_file"], PASSAGE_SOURCE_GLOB)
+            ]
             triples = self._existing_triples(conn, eligible)
         finally:
             conn.close()
@@ -1387,9 +1398,9 @@ class KGAdmin:
             out: list[str] = []
             for r in conn.execute(
                 "SELECT iri FROM entities WHERE kind != 'Observation' AND iri LIKE 'http%' "
-                "AND source_file NOT IN (?, ?) "
+                "AND source_file NOT IN (?, ?) AND source_file NOT GLOB ? "
                 "ORDER BY (source_file LIKE 'admin/%') DESC, rowid DESC",
-                EMBED_EXCLUDED_SOURCES,
+                (*EMBED_EXCLUDED_SOURCES, PASSAGE_SOURCE_GLOB),
             ):
                 if r[0] not in have:
                     out.append(r[0])

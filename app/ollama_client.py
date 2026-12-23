@@ -295,7 +295,7 @@ class OllamaClient:
             kind = item.get("kind", "Entity")
             src = item.get("source_file", "")
             kg_label = item.get("kg_label", "")
-            snippets = "; ".join(item.get("snippets", [])[:4])
+            snippets = item.get("passage") or "; ".join(item.get("snippets", [])[:4])
             linked = item.get("linked_kgs") or []
             cross_str = ""
             if linked:
@@ -399,7 +399,7 @@ class OllamaClient:
             kind = item.get("kind", "Entity")
             src = item.get("source_file", "")
             kg_label = item.get("kg_label", "")
-            snippets = "; ".join(item.get("snippets", [])[:4])
+            snippets = item.get("passage") or "; ".join(item.get("snippets", [])[:4])
             linked = item.get("linked_kgs") or []
             cross_str = ""
             if linked:

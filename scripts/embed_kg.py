@@ -44,6 +44,7 @@ def load_entities(db_path: Path, include_adm4: bool) -> list[tuple[str, str]]:
             WHERE kind != 'Observation'
               AND iri LIKE 'http%'
               AND source_file NOT IN ({placeholders})
+              AND source_file NOT GLOB 'datasets/*/abox/passages/*'  -- see scripts/embed_passages.py
             ORDER BY CASE kind
                 WHEN 'Dataset' THEN 0
                 WHEN 'Class' THEN 1

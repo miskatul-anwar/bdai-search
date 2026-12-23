@@ -17,11 +17,13 @@ from app.kg_admin import KGAdmin
 from app.kg_admin_api import build_router as build_kg_admin_router
 from app.kg_store import KGStore
 from app.ollama_client import OllamaClient
+from app.passage_index import open_passage_index
 from app.tunnel import SSHOllamaTunnel
 
 tunnel = SSHOllamaTunnel(settings)
 ollama = OllamaClient(settings, tunnel)
-kg_store = KGStore(settings.db_path, settings.embeddings_path)
+passage_index = open_passage_index(settings)
+kg_store = KGStore(settings.db_path, settings.embeddings_path, passage_index)
 kg_admin = KGAdmin(
     db_path=settings.db_path,
     admin_db_path=settings.kg_admin_db_path,

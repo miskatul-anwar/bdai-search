@@ -104,6 +104,40 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 
 ---
 
+## Building KGs from raw files
+
+`scripts/build_kg.py` turns tables, databases, maps, PDFs and photos into Turtle in the layout the
+indexer reads, so they appear in the existing search page with no frontend change. Copy
+[`examples/dataset.toml`](examples/dataset.toml), then:
+
+```bash
+uv run python scripts/build_kg.py path/to/dataset.toml --vision-model <model>  # raw files -> data/kg/datasets/<name>/
+uv run python scripts/index_kg.py --max-observations-per-file 0                # -> SQLite + FTS5
+uv run python scripts/embed_kg.py                                              # entity vectors
+uv run python scripts/embed_passages.py                                        # document passages -> Qdrant
+uv run python scripts/link_kgs.py                                              # cross-KG links
+```
+
+| Input | Becomes |
+|---|---|
+| CSV, Excel, SQL statistics | `qb:DataSet`, its structure, and one `qb:Observation` per row |
+| CSV, Excel, SQL records | One entity per row, with links to existing members |
+| Shapefile, GeoJSON, GeoPackage, KML | One entity per feature: geometry (WGS 84, simplified), area, `geo:sfWithin` |
+| PDF, Word, text | Passages, tables and figures, each with its page and source file |
+| Photos | Time, containing area, and a model description |
+
+- **Nothing is guessed.** Unmatched names, a missing `.prj`, conflicting rows and unreadable pages are
+  left out and listed in `data/kg/datasets/<name>/build.json`. `--strict` exits with status 2 if there are any.
+- **Rebuilding replaces the whole dataset**, and only if the build succeeds. Datasets this tool did not
+  make are never replaced. Model answers are cached, so reruns do not repeat them.
+- **Scans need a vision model.** So do pages in Bijoy fonts (SutonnyMJ), whose text layer is not Unicode.
+- **Observation cap:** `index_kg.py` keeps 5,000 observations per file unless told otherwise.
+- **Admin edits** are wiped by a re-index; run `/api/kg-admin/changesets/replay` afterwards.
+- **Vectors:** entities stay in `kg_embeddings.npz`; passages go to Qdrant. Set `QDRANT_URL` and start the
+  server with `QDRANT__TELEMETRY_DISABLED=true`. Without Qdrant, passages are still found by keyword.
+
+---
+
 ## KG Management (`/api/kg-admin`)
 
 A token-protected section for feeding the knowledge graph from outside the batch scripts

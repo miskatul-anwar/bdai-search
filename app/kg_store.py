@@ -11,6 +11,8 @@ from typing import Any
 import numpy as np
 
 from app.kg_linker import kg_label_of, kg_partition_of
+from app.passage_index import PassageIndex
+from scripts.index_kg import PASSAGE_TEXT
 
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 BNODE_GEN_RE = re.compile(r"^n[0-9a-f]{24,}b(\d+)$")
@@ -74,7 +76,13 @@ def sanitize_fts_query(raw: str) -> str:
 
 
 class KGStore:
-    def __init__(self, db_path: Path, embeddings_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        embeddings_path: Path | None = None,
+        passage_index: PassageIndex | None = None,
+    ) -> None:
+        self._passages = passage_index
         self._db_path = db_path
         self._embeddings_path = embeddings_path
         self._emb_loaded = False
@@ -138,6 +146,23 @@ class KGStore:
             for i in top_sorted
             if float(sims[int(i)]) >= min_cosine
         ]
+
+    def semantic_search(self, query_embedding: list[float], top_k: int = 40, min_cosine: float = 0.42) -> list[tuple[str, float]]:
+        """Entities from the embeddings file and passages from Qdrant, best first. Same model, so same scale."""
+        hits = self.vector_search(query_embedding, top_k, min_cosine)
+        if self._passages is not None:
+            hits += self._passages.search(query_embedding, top_k, min_cosine)
+        return sorted(hits, key=lambda hit: hit[1], reverse=True)[:top_k]
+
+    @staticmethod
+    def _fetch_passages(conn: sqlite3.Connection, iris: list[str]) -> dict[str, str]:
+        if not iris:
+            return {}
+        marks = ",".join("?" for _ in iris)
+        rows = conn.execute(
+            f"SELECT subject, object FROM triples WHERE subject IN ({marks}) AND predicate = ?", (*iris, PASSAGE_TEXT)
+        )
+        return {r["subject"]: r["object"] for r in rows}
 
     def _connect(self) -> sqlite3.Connection:
         uri = f"file:{self._db_path.resolve()}?mode=ro"
@@ -636,7 +661,7 @@ class KGStore:
 
             # 4. Tier 4 — Semantic vector search (qwen3-embedding:8b cosine similarity)
             if query_embedding and not looks_like_iri:
-                sem_hits = self.vector_search(query_embedding, top_k=40, min_cosine=0.42)
+                sem_hits = self.semantic_search(query_embedding, top_k=40, min_cosine=0.42)
                 missing_iris = [iri for iri, _ in sem_hits if iri not in scored]
                 missing_rows: dict[str, sqlite3.Row] = {}
                 if missing_iris:
@@ -798,6 +823,7 @@ class KGStore:
             page_iris = [item[1]["iri"] for item in page]
             snippets_map = self._fetch_snippets(conn, page_iris)
             linked_map = self._fetch_linked_kgs_map(conn, page_iris, per_iri=3)
+            passages = self._fetch_passages(conn, page_iris)
 
             results = []
             for score, row, reason in page:
@@ -818,6 +844,8 @@ class KGStore:
                     "snippets": snippets_map.get(r_iri, []),
                     "linked_kgs": linked_map.get(r_iri, []),
                 }
+                if r_iri in passages:
+                    entry["passage"] = passages[r_iri]  # whole text, for grounded AI answers
                 if r_iri in via_links:
                     entry["via_link"] = via_links[r_iri]
                 results.append(entry)

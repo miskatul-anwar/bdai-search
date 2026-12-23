@@ -21,6 +21,11 @@ SKOS_PREFLABEL = "http://www.w3.org/2004/02/skos/core#prefLabel"
 SOURCE_IRI_BASE = "https://bike-csecu.com/knowledgegraph/"
 PUBLIC_IRI_BASE = os.getenv("KG_PUBLIC_IRI_BASE", "https://bdai.bike-csecu.com/knowledgegraph/")
 
+# Document text (ingest/documents.py). Unlike other literals it is indexed whole.
+PASSAGE_TEXT = PUBLIC_IRI_BASE + "vocabulary/evidence/tbox#text"
+PASSAGE_TEXT_LIMIT = 4000
+PASSAGE_SOURCE_GLOB = "datasets/*/abox/passages/*"
+
 KIND_MAP = {
     "http://www.w3.org/2002/07/owl#Class": "Class",
     "http://www.w3.org/2000/01/rdf-schema#Class": "Class",
@@ -496,7 +501,9 @@ def index_directory(
                             ):
                                 entry[1] = obj.strip()
                                 entry[2] = lp
-                        if entry[8] < 400 and obj.strip():
+                        if pred == PASSAGE_TEXT:
+                            entry[7].append(obj.strip()[:PASSAGE_TEXT_LIMIT])
+                        elif entry[8] < 400 and obj.strip():
                             snippet = obj.strip()[:120]
                             entry[7].append(snippet)
                             entry[8] += len(snippet) + 1
