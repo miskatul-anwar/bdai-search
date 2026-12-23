@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +17,7 @@ from app.kg_admin import KGAdmin
 from app.kg_admin_api import build_router as build_kg_admin_router
 from app.kg_store import KGStore
 from app.ollama_client import OllamaClient
+from app.security import RateLimiter, build_require_admin
 from app.tunnel import SSHOllamaTunnel
 
 tunnel = SSHOllamaTunnel(settings)
@@ -29,6 +30,8 @@ kg_admin = KGAdmin(
     embed_model=settings.ollama_embed_model,
     on_embeddings_changed=kg_store.reload_embeddings,
 )
+require_admin = build_require_admin(settings.kg_admin_token)
+ai_rate_limit = RateLimiter(settings.ai_rate_limit_per_minute)
 
 
 @asynccontextmanager
@@ -187,7 +190,7 @@ async def api_triples(
     return {"query": q, "total": len(rows), "triples": rows}
 
 
-@app.post("/api/ai/overview")
+@app.post("/api/ai/overview", dependencies=[Depends(ai_rate_limit)])
 async def api_ai_overview(body: OverviewRequest) -> dict[str, Any]:
     q_trim = body.query.strip()
     q_emb = await ollama.embed_query(q_trim) if (q_trim and q_trim != "*" and "://" not in q_trim) else None
@@ -202,7 +205,7 @@ async def api_ai_overview(body: OverviewRequest) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Ollama overview failed: {exc}") from exc
 
 
-@app.post("/api/ai/followup")
+@app.post("/api/ai/followup", dependencies=[Depends(ai_rate_limit)])
 async def api_ai_followup(body: FollowUpRequest) -> dict[str, Any]:
     # Retrieve grounded KG context for the latest user question
     latest_user = next(
@@ -241,6 +244,7 @@ async def api_ai_followup(body: FollowUpRequest) -> dict[str, Any]:
 
 
 # --- Exposed SSH-Tunneled Ollama Gateway API ---
+# health and models are public and read-only; everything that runs or unloads a model needs the admin token.
 
 
 @app.get("/api/ollama/health")
@@ -259,7 +263,7 @@ async def api_ollama_models() -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Failed to list Ollama models: {exc}") from exc
 
 
-@app.post("/api/ollama/generate")
+@app.post("/api/ollama/generate", dependencies=[Depends(require_admin)])
 async def api_ollama_generate(body: GenerateRequest) -> dict[str, Any]:
     try:
         return await ollama.generate(
@@ -274,7 +278,7 @@ async def api_ollama_generate(body: GenerateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Ollama generate failed: {exc}") from exc
 
 
-@app.post("/api/ollama/chat")
+@app.post("/api/ollama/chat", dependencies=[Depends(require_admin)])
 async def api_ollama_chat(body: ChatRequest) -> dict[str, Any]:
     try:
         return await ollama.chat(
@@ -288,12 +292,12 @@ async def api_ollama_chat(body: ChatRequest) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Ollama chat failed: {exc}") from exc
 
 
-@app.post("/api/ollama/unload")
+@app.post("/api/ollama/unload", dependencies=[Depends(require_admin)])
 async def api_ollama_unload(body: UnloadRequest | None = None) -> dict[str, Any]:
     return await ollama.unload(body.model if body else None)
 
 
-@app.post("/api/ollama/embed")
+@app.post("/api/ollama/embed", dependencies=[Depends(require_admin)])
 async def api_ollama_embed(body: EmbedRequest) -> dict[str, Any]:
     try:
         embeddings = await ollama.embed(

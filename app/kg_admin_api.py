@@ -7,14 +7,14 @@ or `X-KG-Admin-Token: <token>`. With no token configured the whole section answe
 from __future__ import annotations
 
 import asyncio
-import hmac
 from typing import Any, Awaitable, Callable, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.kg_admin import MODES, KGAdmin, KGAdminError, KGConflictError, ParsedInput, parse_input
+from app.security import build_require_admin
 
 MAX_CONTENT_CHARS = 30_000_000
 Mode = Literal["merge", "patch", "replace", "sync", "delete"]
@@ -103,18 +103,7 @@ def build_router(
 ) -> APIRouter:
     background: set[asyncio.Task] = set()
 
-    def require_admin(
-        authorization: str | None = Header(None),
-        x_kg_admin_token: str | None = Header(None),
-    ) -> None:
-        if not admin_token:
-            raise HTTPException(status_code=503, detail="KG admin is disabled: set KG_ADMIN_TOKEN in .env.")
-        supplied = x_kg_admin_token or ""
-        if not supplied and authorization and authorization.lower().startswith("bearer "):
-            supplied = authorization[7:].strip()
-        if not supplied or not hmac.compare_digest(supplied.encode(), admin_token.encode()):
-            raise HTTPException(status_code=401, detail="Missing or invalid KG admin token.")
-
+    require_admin = build_require_admin(admin_token)
     router = APIRouter(prefix="/api/kg-admin", tags=["kg-admin"], dependencies=[Depends(require_admin)])
 
     async def run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

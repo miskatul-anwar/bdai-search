@@ -93,12 +93,21 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `GET` | `/api/suggest?q=&ai=true&model=` | Instant IRI prefix matches + Ollama query completions |
 | `GET` | `/api/entity?iri=` | Full entity triples and 3D neighborhood graph payload |
 | `GET` | `/api/triples?q=&limit=` | Triple search across subject/predicate/object |
-| `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `qwen4:latest` from KG data only |
+| `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `qwen4:latest` from KG data only (rate-limited) |
+| `POST` | `/api/ai/followup` | Multi-turn grounded answers (rate-limited) |
 | `GET` | `/api/ollama/health` | SSH tunnel health and remote model availability |
 | `GET` | `/api/ollama/models` | List models available on the remote Ollama server |
-| `POST` | `/api/ollama/generate` | Proxy `/api/generate` through the SSH tunnel |
-| `POST` | `/api/ollama/chat` | Proxy `/api/chat` through the SSH tunnel |
-| `POST` | `/api/ollama/unload` | Unload a model (`keep_alive: 0`) from shared GPU VRAM |
+| `POST` | `/api/ollama/generate` | **Admin token.** Proxy `/api/generate` through the SSH tunnel |
+| `POST` | `/api/ollama/chat` | **Admin token.** Proxy `/api/chat` through the SSH tunnel |
+| `POST` | `/api/ollama/embed` | **Admin token.** Proxy `/api/embed` through the SSH tunnel |
+| `POST` | `/api/ollama/unload` | **Admin token.** Unload a model (`keep_alive: 0`) from shared GPU VRAM |
+
+Routes marked **Admin token** need `KG_ADMIN_TOKEN`, sent as in [KG Management](#kg-management-apikg-admin):
+401 without a valid token, 503 when none is configured.
+
+`/api/ai/*` allows `AI_RATE_LIMIT_PER_MINUTE` requests (default 30, 0 = unlimited) per client IP, counted
+per worker process; beyond that it answers 429. Behind a reverse proxy, forward `X-Forwarded-For` and start
+uvicorn with `--forwarded-allow-ips <proxy IP>` (default `127.0.0.1`), or all visitors share one limit.
 
 > **Security Note:** Never commit `.env` or `SERVER.md`. Both are listed in `.gitignore`.
 

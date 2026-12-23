@@ -25,8 +25,6 @@ export interface StatsResponse {
 export interface OllamaHealth {
   connected: boolean;
   local_port: number;
-  remote_host: string;
-  remote_port: number;
   remote_ollama_port: number;
   default_model: string;
   default_model_available: boolean;

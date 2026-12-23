@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import shutil
 import socket
@@ -13,6 +14,8 @@ import time
 from pathlib import Path
 
 from app.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class SSHOllamaTunnel:
@@ -134,7 +137,9 @@ class SSHOllamaTunnel:
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     err = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", errors="replace").strip()
-                    self._last_error = err or f"ssh exited with code {proc.returncode}"
+                    # ssh errors name the host, port and user, and last_error reaches public API responses.
+                    logger.warning("SSH tunnel failed (exit code %s): %s", proc.returncode, err)
+                    self._last_error = f"SSH tunnel failed (ssh exit code {proc.returncode}); see the server log"
                     break
                 if self._port_open(timeout=0.3):
                     connected = True
@@ -185,13 +190,12 @@ class SSHOllamaTunnel:
             self._stop_locked()
 
     def status(self) -> dict[str, object]:
+        """Tunnel state for the public health route: must not name the SSH host, port or user."""
         alive = self.is_alive()
         uptime = round(time.monotonic() - self._started_at, 1) if (alive and self._started_at) else None
         return {
             "connected": alive,
             "local_port": self._cfg.local_ollama_port,
-            "remote_host": self._cfg.ssh_host,
-            "remote_port": self._cfg.ssh_port,
             "remote_ollama_port": self._cfg.remote_ollama_port,
             "default_model": self._cfg.ollama_model,
             "uptime_seconds": uptime,
