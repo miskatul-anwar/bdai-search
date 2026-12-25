@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from app.kg_linker import kg_label_of, kg_partition_of
+from app.observations import ObservationStore
 
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 BNODE_GEN_RE = re.compile(r"^n[0-9a-f]{24,}b(\d+)$")
@@ -36,6 +37,10 @@ def split_iri(iri: str) -> tuple[str, str]:
         ns, local = iri.rsplit("/", 1)
         return ns + "/", local
     return "", iri
+
+
+def humanize_local(local: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|[_#\-]+", " ", local).strip() or local
 
 
 def _fts_tokens(raw: str) -> list[str]:
@@ -74,8 +79,11 @@ def sanitize_fts_query(raw: str) -> str:
 
 
 class KGStore:
-    def __init__(self, db_path: Path, embeddings_path: Path | None = None) -> None:
+    def __init__(
+        self, db_path: Path, embeddings_path: Path | None = None, observations_path: Path | None = None
+    ) -> None:
         self._db_path = db_path
+        self._observations = ObservationStore(observations_path)
         self._embeddings_path = embeddings_path
         self._emb_loaded = False
         self._emb_iris: list[str] = []
@@ -931,6 +939,20 @@ class KGStore:
                 (target, limit_triples),
             ).fetchall()
 
+            # Most records are only in the compact store, so the index knows nothing about them.
+            record = None if out_rows else self._observations.record(target)
+            if record:
+                out_rows = [
+                    {"predicate": p, "object": o, "is_literal": lit, "source_file": record[0]} for p, o, lit in record[1]
+                ][:limit_triples]
+            stored = self._observations.references(target, limit_triples)
+            stored_iris = {subject for subject, _, _ in stored}
+            if stored:
+                # Keep the index's other references, then records from every dataset.
+                others = [r for r in in_rows if r["subject"] not in stored_iris]
+                records = [{"subject": s, "predicate": p, "source_file": f} for s, p, f in stored]
+                in_rows = (others[: limit_triples // 2] + records)[:limit_triples]
+
             if row is None and not out_rows and not in_rows:
                 return None
 
@@ -952,6 +974,8 @@ class KGStore:
                 ).fetchall()
                 for nr in n_rows:
                     label_map[nr["iri"]] = (nr["label"], nr["kind"])
+            for subject in stored_iris - label_map.keys():
+                label_map[subject] = (humanize_local(split_iri(subject)[1]), "Observation")
 
             types: list[dict[str, str]] = []
             outgoing: list[dict[str, Any]] = []
@@ -1017,7 +1041,7 @@ class KGStore:
                 )
 
             ns, local = split_iri(target)
-            raw_entity_label = row["label"] if row else local
+            raw_entity_label = row["label"] if row else humanize_local(local) if record else local
             source_file = row["source_file"] if row else (out_rows[0]["source_file"] if out_rows else "")
             kg_id = kg_partition_of(target, source_file)
             kg_label = kg_label_of(kg_id)
@@ -1025,7 +1049,7 @@ class KGStore:
                 "iri": target,
                 "local_name": row["local_name"] if row else local,
                 "label": format_label(target, raw_entity_label),
-                "kind": row["kind"] if row else "Entity",
+                "kind": row["kind"] if row else "Observation" if record else "Entity",
                 "namespace": row["namespace"] if row else ns,
                 "source_file": source_file,
                 "kg_id": kg_id,

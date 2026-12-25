@@ -510,10 +510,6 @@ export function App() {
     }
   }, [activeQuery, handleGoHome, pushPath]);
 
-  const handleBrowseDatasets = useCallback(() => {
-    void executeSearch("*", "Dataset", { tab: "entities" });
-  }, [executeSearch]);
-
   if (route === "entity" && pageEntityIri) {
     return (
       <EntityPage
@@ -572,7 +568,6 @@ export function App() {
         query={queryInput}
         onQueryChange={setQueryInput}
         onSearch={(q) => void executeSearch(q, "All")}
-        onBrowseDatasets={handleBrowseDatasets}
         onSelectEntity={(iri) => openEntityPage(iri)}
         stats={stats}
         ollamaHealth={ollamaHealth}

@@ -87,55 +87,81 @@ def filter_by_tier(rel_paths: list[str], tier: str) -> list[str]:
     return selected
 
 
-def remote_content_length(url: str, timeout: int = 15) -> int | None:
+def select_datasets(rel_paths: list[str], names: list[str]) -> list[str]:
+    """The record files of the named datasets, e.g. PopByAdm5ResSex."""
+    available = {Path(rel).stem: rel for rel in rel_paths if rel.startswith("datasets/") and "/abox/" in rel}
+    unknown = sorted(set(names) - available.keys())
+    if unknown:
+        raise SystemExit(f"No such dataset: {', '.join(unknown)}. Available: {', '.join(sorted(available))}")
+    return [available[name] for name in dict.fromkeys(names)]
+
+
+def remote_info(url: str, timeout: int = 15) -> tuple[int | None, str]:
+    """Size and Last-Modified of a remote file, as far as the server tells."""
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             val = resp.headers.get("Content-Length")
-            return int(val) if val and val.isdigit() else None
+            return (int(val) if val and val.isdigit() else None, resp.headers.get("Last-Modified") or "")
     except Exception:
-        return None
+        return (None, "")
 
 
-def download_one(rel: str, dest_dir: Path, base_url: str = BASE_URL, retries: int = 3) -> tuple[str, str, int]:
+def download_one(rel: str, dest_dir: Path, base_url: str = BASE_URL, retries: int = 8) -> tuple[str, str, int]:
+    """Fetch one file. An interrupted download continues from its .part file, also on a later run."""
     url = base_url + urllib.parse.quote(rel)
     target = dest_dir / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".part")
 
-    remote_size = remote_content_length(url)
+    remote_size, modified = remote_info(url)
+    # The version is part of the name, so a copy of an older version is never continued.
+    version = re.sub(r"\W", "", modified)
+    part = target.with_name(f"{target.name}.{version}.part")
     if target.exists() and remote_size is not None and target.stat().st_size == remote_size:
         return (rel, "skipped", remote_size)
 
-    for attempt in range(1, retries + 1):
+    failures = 0
+    while True:
+        have = part.stat().st_size if part.exists() else 0
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                expected = resp.headers.get("Content-Length")
-                expected_int = int(expected) if expected and expected.isdigit() else remote_size
-                written = 0
-                with open(part, "wb") as fh:
-                    while True:
-                        chunk = resp.read(1024 * 256)
-                        if not chunk:
-                            break
-                        fh.write(chunk)
-                        written += len(chunk)
-            if expected_int is not None and written != expected_int:
-                raise IOError(f"Incomplete download: got {written}, expected {expected_int}")
+            size = fetch_into(url, part, have, modified)
             os.replace(part, target)
-            return (rel, "downloaded", written)
+            return (rel, "downloaded", size)
         except Exception as exc:
-            if part.exists():
-                try:
-                    part.unlink()
-                except OSError:
-                    pass
-            if attempt == retries:
-                log(f"[ERR] {rel}: {exc}")
+            # Only attempts that got nowhere count, so a long download survives many short drops.
+            progressed = part.exists() and part.stat().st_size > have
+            failures = 0 if progressed else failures + 1
+            if failures >= retries:
+                log(f"[ERR] {rel}: {exc} (run again to continue)")
                 return (rel, "failed", 0)
-            time.sleep(1.5 * attempt)
-    return (rel, "failed", 0)
+            time.sleep(1.5 * (failures + 1))
+
+
+def fetch_into(url: str, part: Path, have: int, modified: str) -> int:
+    """Append the rest of `url` to `part`, which holds its first `have` bytes. Returns the full size."""
+    headers = {"User-Agent": USER_AGENT}
+    if have and modified:
+        # The server sends the whole file instead if it has changed meanwhile.
+        headers |= {"Range": f"bytes={have}-", "If-Range": modified}
+    try:
+        resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 416:  # the partial copy is as long as the file or longer: start over
+            part.unlink(missing_ok=True)
+        raise
+    with resp:
+        if resp.status != 206:
+            have = 0
+        length = resp.headers.get("Content-Length")
+        size = have + int(length) if length and length.isdigit() else None
+        written = have
+        with open(part, "ab" if have else "wb") as fh:
+            while chunk := resp.read(1024 * 256):
+                fh.write(chunk)
+                written += len(chunk)
+    if size is not None and written != size:
+        raise OSError(f"Incomplete download: got {written}, expected {size}")
+    return written
 
 
 def fmt_bytes(n: int) -> str:
@@ -155,6 +181,9 @@ def main() -> int:
         default="standard",
         help="core: dimensions + tbox; standard: core + HouseByAdm5ResElectricity.ttl; all: everything (~6.3 GB).",
     )
+    parser.add_argument(
+        "--dataset", nargs="+", metavar="NAME", help="Download only these datasets' record files, ignoring --tier."
+    )
     parser.add_argument("--dest", default="data/kg", help="Destination directory (default: data/kg)")
     parser.add_argument("--workers", type=int, default=4, help="Concurrent downloads (default: 4)")
     args = parser.parse_args()
@@ -164,8 +193,9 @@ def main() -> int:
 
     log(f"Discovering .ttl files under {BASE_URL} ...")
     all_files = discover_ttl_files(BASE_URL)
-    selected = filter_by_tier(all_files, args.tier)
-    log(f"Found {len(all_files)} total .ttl files; tier '{args.tier}' selected {len(selected)} files.")
+    selected = select_datasets(all_files, args.dataset) if args.dataset else filter_by_tier(all_files, args.tier)
+    choice = "--dataset" if args.dataset else f"tier '{args.tier}'"
+    log(f"Found {len(all_files)} total .ttl files; {choice} selected {len(selected)} files.")
 
     downloaded = 0
     skipped = 0

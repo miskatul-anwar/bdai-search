@@ -184,6 +184,18 @@ export interface GraphEdge {
   relation?: string;
 }
 
+/** One dataset's totals for an area or category. `values` follow the order of `measures`. */
+export interface DatasetFigures {
+  dataset: string;
+  dataset_iri: string;
+  measures: Array<{ measure: string; label: string; total: number; records: number }>;
+  splits: Array<{
+    level: string;
+    meaning: string;
+    rows: Array<{ iri: string | null; name: string; values: number[] }>;
+  }>;
+}
+
 export interface EntityDetail {
   iri: string;
   local_name: string;

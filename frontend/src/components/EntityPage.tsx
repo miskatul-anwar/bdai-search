@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Box, Check, Code2, Copy, GitFork, List, Sparkles } from "lucide-react";
 import { fetchEntity } from "@/api";
 import { AnimatedSearchBar } from "@/components/aceternity/animated-search-bar";
+import { EntityFigures } from "@/components/EntityFigures";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { EntityGraph3D } from "@/components/three/EntityGraph3D";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -294,6 +295,8 @@ export function EntityPage({
 
             {tab === "props" && (
               <div className="space-y-8">
+                <EntityFigures key={entity.iri} iri={entity.iri} onOpenEntity={onOpenEntity} />
+
                 <section className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                   <div className="divide-y divide-[var(--border-subtle)]">
                     {filteredOutgoing.length === 0 ? (

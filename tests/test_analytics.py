@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app import analytics
 from app import main as app_main
 from app.analytics import AnalyticsEngine, AnalyticsError, AnalyticsPlan
+from app.observations import create_schema, load_dataset
 
 KG = "https://example.org/kg"
 GEO = f"{KG}/dimensions/geography"
@@ -84,9 +85,31 @@ def db(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.fixture()
-def engine(db: Path) -> AnalyticsEngine:
-    return AnalyticsEngine(db)
+def build_store(db: Path, out: Path) -> Path:
+    """Move the records of `db` into a compact store, as scripts/index_observations.py would."""
+    conn = sqlite3.connect(db)
+    records = [
+        (iri, conn.execute("SELECT predicate, object, is_literal FROM triples WHERE subject = ?", (iri,)).fetchall())
+        for (iri,) in conn.execute("SELECT iri FROM entities WHERE kind = 'Observation'").fetchall()
+    ]
+    conn.execute("DELETE FROM triples WHERE subject IN (SELECT iri FROM entities WHERE kind = 'Observation')")
+    conn.execute("DELETE FROM entities WHERE kind = 'Observation'")
+    conn.commit()
+    conn.close()
+    store = sqlite3.connect(out)
+    create_schema(store)
+    load_dataset(store, records, {f"{SOC}/tbox#households"}, "datasets/x.ttl")
+    store.commit()
+    store.close()
+    return out
+
+
+@pytest.fixture(params=["index", "store"])
+def engine(request: pytest.FixtureRequest, db: Path, tmp_path: Path) -> AnalyticsEngine:
+    """Every calculation must come out the same from the main index and from the compact store."""
+    if request.param == "index":
+        return AnalyticsEngine(db)
+    return AnalyticsEngine(db, build_store(db, tmp_path / "observations.db"))
 
 
 def _plan(**kw) -> AnalyticsPlan:
@@ -179,7 +202,8 @@ def test_plans_outside_the_catalog_are_refused(engine: AnalyticsEngine, plan: di
         engine.run(AnalyticsPlan.model_validate(plan))
 
 
-def test_reloads_when_the_database_changes(engine: AnalyticsEngine, db: Path) -> None:
+def test_reloads_when_the_database_changes(db: Path) -> None:
+    engine = AnalyticsEngine(db)
     assert engine.run(_plan())["overall"] == 587
     conn = sqlite3.connect(db)
     conn.execute("UPDATE triples SET object = '1007' WHERE object = '7'")
@@ -297,3 +321,9 @@ def test_short_followup_keeps_analytical_context(client: TestClient) -> None:
         r = client.post("/api/ai/followup", json={"messages": messages})
     assert r.status_code == 200
     assert plan_mock.call_args.args[0] == ["Which district has the most households?", "And in Barisal?"]
+
+
+def test_sentence_labels_are_shortened_to_a_name() -> None:
+    found = analytics._Definitions(measures={"x#a": "It represents the number of people that are literate", "x#b": "Number of Household"})
+    names = [analytics.figure_name(found, p) for p in ("x#a", "x#b", "x#numberOfThings")]
+    assert names == ["Number of people that are literate", "Number of Household", "numberOfThings"]

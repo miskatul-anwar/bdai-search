@@ -2,29 +2,37 @@
 
 The language model never sees raw records and never writes a query. It picks an AnalyticsPlan
 (dataset, measure, grouping, filters), which is validated against the catalog here and computed
-in plain Python. Every figure in an answer therefore comes from this module.
+by SQL over the compact record store. Every figure in an answer therefore comes from this module.
 """
 
 from __future__ import annotations
 
 import difflib
+import json
+import logging
 import re
 import sqlite3
 import threading
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+from app import observations
+from app.observations import QB_DATASET, RDF_TYPE
+
+log = logging.getLogger(__name__)
+
 RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
-QB_DATASET = "http://purl.org/linked-data/cube#dataSet"
 QB_MEASURE = "http://purl.org/linked-data/cube#MeasureProperty"
 QB4O_MEMBER_OF = "http://purl.org/qb4olap/cubes#memberOf"
 
 MAX_ROWS = 50
+MAX_SPLIT = 40  # levels with more members than this aren't listed on an entity page
 
 # The KG labels its geography levels with whole sentences; these are the everyday names.
 LEVEL_NAMES = {
@@ -81,25 +89,36 @@ class _Cube:
     name: str
     iri: str
     measures: dict[str, str] = field(default_factory=dict)  # local name -> label
-    # (member IRI per base level, value per measure)
-    rows: list[tuple[dict[str, str], dict[str, float]]] = field(default_factory=list)
+    withheld: dict[str, str] = field(default_factory=dict)  # measure that can't be added up -> why
     levels: dict[str, str] = field(default_factory=dict)  # reachable level -> base level
+    records: int = 0  # records that state at least one measure
+    table: str = ""
+    columns: dict[str, str] = field(default_factory=dict)  # base level or measure -> table column
+    present: dict[str, dict[str, int]] = field(default_factory=dict)  # base level -> member IRI -> stored id
+    in_memory: bool = False
+
+
+@dataclass
+class _Definitions:
+    """What the main index says about the records: areas and categories, measures and datasets."""
+
+    members: dict[str, _Member] = field(default_factory=dict)
+    measures: dict[str, str] = field(default_factory=dict)  # IRI -> label
+    datasets: list[str] = field(default_factory=list)
 
 
 def _local(iri: str) -> str:
     return re.split(r"[#/]", iri)[-1]
 
 
-def _number(raw: str) -> float | None:
-    try:
-        value = float(raw)
-    except ValueError:
-        return None
-    return value if value == value and abs(value) != float("inf") else None
-
-
 def _clean(value: float) -> int | float:
     return int(value) if float(value).is_integer() else round(value, 2)
+
+
+def figure_name(definitions: _Definitions, predicate: str) -> str:
+    """Name of a figure. Some have a sentence as their label: "It represents the number of …"."""
+    label = definitions.measures.get(predicate, _local(predicate))
+    return re.sub(r"^it represents (?:the )?(\w)", lambda m: m[1].upper(), label, flags=re.IGNORECASE)
 
 
 def fmt(value: int | float) -> str:
@@ -117,10 +136,16 @@ def normalize_name(raw: str) -> str:
 
 
 class AnalyticsEngine:
-    """Loads observations into memory once and reloads them when the KG database changes."""
+    """Calculates over the compact record store, reloading when it or the main index changes.
 
-    def __init__(self, db_path: Path) -> None:
+    Datasets that are only in the main index (added through the admin API, say) are copied into an
+    in-memory store of the same layout, so every calculation takes the same path.
+    """
+
+    def __init__(self, db_path: Path, observations_path: Path | None = None) -> None:
         self._db_path = db_path
+        self._observations_path = observations_path
+        self._memory: sqlite3.Connection | None = None
         self._lock = threading.RLock()
         self._signature: tuple[Any, ...] | None = None
         self._members: dict[str, _Member] = {}
@@ -133,16 +158,20 @@ class AnalyticsEngine:
 
     # --- loading ---
 
-    def _current_signature(self) -> tuple[Any, ...]:
+    @staticmethod
+    def _file_signature(path: Path | None) -> list[Any]:
         sig: list[Any] = []
-        for path in (self._db_path, Path(f"{self._db_path}-wal")):
+        for p in (path, Path(f"{path}-wal")) if path else ():
             try:
-                st = path.stat()
+                st = p.stat()
                 # An empty WAL holds no changes; opening the database may create one.
-                sig.append((st.st_mtime_ns, st.st_size) if st.st_size else None)
+                sig.append([st.st_mtime_ns, st.st_size] if st.st_size else None)
             except FileNotFoundError:
                 sig.append(None)
-        return tuple(sig)
+        return sig
+
+    def _current_signature(self) -> tuple[Any, ...]:
+        return (self._file_signature(self._db_path), self._file_signature(self._observations_path))
 
     def ensure_loaded(self) -> None:
         with self._lock:
@@ -150,19 +179,69 @@ class AnalyticsEngine:
                 raise AnalyticsError("The knowledge graph index has not been built yet.")
             sig = self._current_signature()
             if sig != self._signature:
-                self._load()
-                self._signature = sig
+                saved = self._load()
+                # Saving the definitions touches the store, which must not count as a change.
+                self._signature = (sig[0], self._file_signature(self._observations_path)) if saved else sig
 
-    def _load(self) -> None:
-        conn = sqlite3.connect(f"file:{self._db_path.resolve()}?mode=ro", uri=True)
-        try:
-            kinds = dict(
-                conn.execute(
-                    "SELECT iri, kind FROM entities WHERE kind IN "
-                    "('Observation', 'LevelMember', 'Dataset')"
+    @contextmanager
+    def _connect(self, in_memory: bool = False) -> Iterator[sqlite3.Connection]:
+        """The record store. The file is opened afresh each time, so it can be replaced meanwhile."""
+        if in_memory:
+            assert self._memory is not None
+            yield self._memory
+        else:
+            assert self._observations_path is not None
+            uri = f"file:{self._observations_path.resolve()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=observations.LOCK_TIMEOUT)) as conn:
+                yield conn
+
+    def _load(self) -> bool:
+        """Read definitions and datasets. True when the definitions were saved for the next start."""
+        main_signature = self._file_signature(self._db_path)
+        stored: list[observations.Dataset] = []
+        definitions: _Definitions | None = None
+        if self._observations_path and self._observations_path.exists():
+            with self._connect() as conn:
+                stored = observations.read_datasets(conn)
+                definitions = self._saved_definitions(conn, main_signature)
+
+        saved = False
+        if self._memory:
+            self._memory.close()
+            self._memory = None
+        if definitions is None:
+            definitions, unstored = self._scan_index({d.iri for d in stored}, {d.record_prefix for d in stored})
+            if unstored:
+                self._memory = sqlite3.connect(":memory:", check_same_thread=False)
+                observations.create_schema(self._memory)
+                for records in unstored.values():
+                    observations.load_dataset(self._memory, records, set(definitions.measures), "")
+            elif stored:
+                saved = self._save_definitions(definitions, main_signature)
+
+        cubes: list[_Cube] = []
+        if stored:
+            with self._connect() as conn:
+                cubes += [self._read_cube(conn, d, definitions) for d in stored]
+        if self._memory:
+            in_memory = observations.read_datasets(self._memory)
+            cubes += [self._read_cube(self._memory, d, definitions, in_memory=True) for d in in_memory]
+        self._index(definitions, cubes)
+        return saved
+
+    def _scan_index(
+        self, stored: set[str], stored_prefixes: set[str]
+    ) -> tuple[_Definitions, dict[str, list[tuple[str, list[observations.Triple]]]]]:
+        """Definitions from the main index, plus the records of datasets that aren't in the store."""
+        with closing(sqlite3.connect(f"file:{self._db_path.resolve()}?mode=ro", uri=True)) as conn:
+            kinds = {
+                iri: kind
+                for iri, kind in conn.execute(
+                    "SELECT iri, kind FROM entities WHERE kind IN ('Observation', 'LevelMember', 'Dataset')"
                 )
-            )
-            facts: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
+                if kind != "Observation" or iri[: len(iri) - len(_local(iri))] not in stored_prefixes
+            }
+            facts: dict[str, list[observations.Triple]] = defaultdict(list)
             # Measures are found by RDF type: the index files them under more than one kind.
             measure_iris: set[str] = set()
             labels: dict[str, str] = {}
@@ -174,57 +253,94 @@ class AnalyticsEngine:
                     measure_iris.add(s)
                 elif p == RDFS_LABEL and lit:
                     labels.setdefault(s, o)
-        finally:
-            conn.close()
 
-        measures = {iri: labels.get(iri, _local(iri)) for iri in measure_iris}
-
-        members: dict[str, _Member] = {}
+        found = _Definitions(measures={iri: labels.get(iri, _local(iri)) for iri in measure_iris})
+        unstored: dict[str, list[tuple[str, list[observations.Triple]]]] = defaultdict(list)
         for iri, kind in kinds.items():
-            if kind == "LevelMember":
+            if kind == "Dataset":
+                found.datasets.append(iri)
+            elif kind == "Observation":
+                dataset = next((o for p, o, _ in facts[iri] if p == QB_DATASET), None)
+                if dataset and dataset not in stored:
+                    unstored[dataset].append((iri, facts[iri]))
+            else:
                 level = next((_local(o) for p, o, _ in facts[iri] if p == QB4O_MEMBER_OF), "")
                 if level:
                     named = [o for p, o, lit in facts[iri] if lit and (p == RDFS_LABEL or p.endswith("Name"))]
+                    parents = [o for p, o, lit in facts[iri] if not lit and p != QB4O_MEMBER_OF and "#in" in p]
                     code = _local(iri)
-                    members[iri] = _Member(iri, code, level, (named[0].strip() if named else "") or f"code {code}")
-        for m in members.values():
-            m.parents = [o for p, o, lit in facts[m.iri] if not lit and p != QB4O_MEMBER_OF and "#in" in p]
+                    name = (named[0].strip() if named else "") or f"code {code}"
+                    found.members[iri] = _Member(iri, code, level, name, parents)
+        return found, unstored
 
-        cubes: dict[str, _Cube] = {}
-        for iri, kind in kinds.items():
-            if kind != "Observation":
-                continue
-            ds = next((o for p, o, _ in facts[iri] if p == QB_DATASET), None)
-            if ds is None:
-                continue
-            dims: dict[str, str] = {}
-            values: dict[str, float] = {}
-            cube = cubes.setdefault(ds, _Cube(_local(ds), ds))
-            for p, o, lit in facts[iri]:
-                if p in measures:
-                    num = _number(o)
-                    if num is not None:
-                        values[_local(p)] = num
-                        cube.measures[_local(p)] = measures[p]
-                elif not lit and p not in (RDF_TYPE, QB_DATASET):
-                    dims[_local(p)] = o
-            if values:
-                cube.rows.append((dims, values))
+    @staticmethod
+    def _saved_definitions(conn: sqlite3.Connection, main_signature: list[Any]) -> _Definitions | None:
+        """Definitions saved by an earlier start, unless the main index has changed since."""
+        row = conn.execute("SELECT value FROM meta WHERE key = 'definitions'").fetchone()
+        raw = json.loads(row[0]) if row else {}
+        if raw.get("signature") != main_signature:
+            return None
+        return _Definitions({m[0]: _Member(*m) for m in raw["members"]}, raw["measures"], raw["datasets"])
 
-        self._members = members
+    def _save_definitions(self, found: _Definitions, main_signature: list[Any]) -> bool:
+        members = [[m.iri, m.code, m.level, m.name, m.parents] for m in found.members.values()]
+        raw = {
+            "signature": main_signature,
+            "members": members,
+            "measures": found.measures,
+            "datasets": found.datasets,
+        }
+        try:
+            with closing(sqlite3.connect(self._observations_path, timeout=observations.LOCK_TIMEOUT)) as conn, conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('definitions', ?)", (json.dumps(raw, ensure_ascii=False),)
+                )
+            return True
+        except sqlite3.Error as exc:
+            log.warning("Could not save the area hierarchy; the next start will be slower: %s", exc)
+            return False
+
+    @staticmethod
+    def _read_cube(
+        conn: sqlite3.Connection, ds: observations.Dataset, definitions: _Definitions, in_memory: bool = False
+    ) -> _Cube:
+        cube = _Cube(_local(ds.iri), ds.iri, table=ds.table, in_memory=in_memory)
+        for predicate, dim in ds.repeats.items():
+            cube.withheld[_local(predicate)] = (
+                f"In {cube.name}, “{figure_name(definitions, predicate)}” gives the same total for "
+                f"every {level_name(_local(dim))}, so adding it up would count more than once."
+            )
+        usable = {p: c for p, c in ds.measures.items() if p not in ds.repeats}
+        for predicate, column in usable.items():
+            cube.measures[_local(predicate)] = figure_name(definitions, predicate)
+            cube.columns[_local(predicate)] = column
+        for predicate, column in ds.dims.items():
+            cube.columns[_local(predicate)] = column
+            cube.present[_local(predicate)] = dict(
+                conn.execute(
+                    f"SELECT iri, id FROM members WHERE id IN (SELECT DISTINCT {column} FROM {ds.table})"
+                )
+            )
+        if usable:
+            stated = " OR ".join(f"{c} IS NOT NULL" for c in usable.values())
+            cube.records = conn.execute(f"SELECT COUNT(*) FROM {ds.table} WHERE {stated}").fetchone()[0]
+        return cube
+
+    def _index(self, definitions: _Definitions, cubes: list[_Cube]) -> None:
+        self._members = members = definitions.members
         self._by_code = {(self._namespace(m.iri), m.code): m for m in members.values()}
         self._ancestors = {}
         self._placed_by_code = set()
         self._level_cache = {}
-        self._cubes = {c.name: c for c in cubes.values() if c.rows}
+        self._cubes = {c.name: c for c in cubes if c.records}
         for cube in self._cubes.values():
-            for base in {d for dims, _ in cube.rows for d in dims}:
+            for base, present in cube.present.items():
                 cube.levels[base] = base
-                for iri in {dims[base] for dims, _ in cube.rows if base in dims}:
+                for iri in present:
                     for level in self._rollup(iri):
                         cube.levels.setdefault(level, base)
         self._empty_datasets = sorted(
-            _local(i) for i, k in kinds.items() if k == "Dataset" and _local(i) not in self._cubes
+            _local(i) for i in definitions.datasets if _local(i) not in self._cubes
         )
 
     @staticmethod
@@ -267,8 +383,7 @@ class AnalyticsEngine:
                 out.setdefault(level, target)
         return out
 
-    def _member_at(self, dims: dict[str, str], level: str, base: str) -> str | None:
-        iri = dims.get(base)
+    def _member_at(self, iri: str | None, level: str, base: str) -> str | None:
         if iri is None:
             return None
         return iri if level == base else self._rollup(iri).get(level)
@@ -280,11 +395,7 @@ class AnalyticsEngine:
         if cached is not None:
             return cached
         base = cube.levels[level]
-        found = {
-            m
-            for iri in {dims[base] for dims, _ in cube.rows if base in dims}
-            if (m := iri if level == base else self._rollup(iri).get(level))
-        }
+        found = {m for iri in cube.present[base] if (m := self._member_at(iri, level, base))}
         self._level_cache[(cube.name, level)] = found
         return found
 
@@ -308,7 +419,7 @@ class AnalyticsEngine:
             datasets.append(
                 {
                     "dataset": cube.name,
-                    "records": len(cube.rows),
+                    "records": cube.records,
                     "measures": [{"measure": k, "meaning": v} for k, v in sorted(cube.measures.items())],
                     "levels": levels,
                 }
@@ -364,6 +475,9 @@ class AnalyticsEngine:
             )
         cube = self._cubes[self._pick(plan.dataset, self._cubes, "dataset with records")]
         if plan.measure:
+            for name, reason in cube.withheld.items():
+                if plan.measure.strip().casefold() == name.casefold():
+                    raise AnalyticsError(f"{reason} Available: {', '.join(sorted(cube.measures))}.")
             measure = self._pick(plan.measure, cube.measures, "measure")
         elif len(cube.measures) == 1:
             measure = next(iter(cube.measures))
@@ -385,15 +499,12 @@ class AnalyticsEngine:
         by_code = 0
         # Base levels whose hierarchy this query climbs.
         rolled_up = {cube.levels[lv] for lv in [*groups, *(f[0] for f in filters)] if cube.levels[lv] != lv}
-        for dims, values in cube.rows:
-            if measure not in values:
-                continue
-            if any(self._member_at(dims, lv, cube.levels[lv]) not in ok for lv, ok, _ in filters):
-                continue
-            key = tuple(self._member_at(dims, g, cube.levels[g]) for g in groups)
-            sums[key] += values[measure]
-            counts[key] += 1
-            by_code += any(dims.get(b) in self._placed_by_code for b in rolled_up)
+        bases = sorted({cube.levels[g] for g in groups} | rolled_up)
+        for iris, (value, n) in self._totals(cube, [measure], bases, [(lv, ok) for lv, ok, _ in filters]):
+            key = tuple(self._member_at(iris[cube.levels[g]], g, cube.levels[g]) for g in groups)
+            sums[key] += value
+            counts[key] += n
+            by_code += n * any(iris[b] in self._placed_by_code for b in rolled_up)
 
         records = sum(counts.values())
         if not records:
@@ -448,6 +559,87 @@ class AnalyticsEngine:
             "notes": self._notes(cube, measure, plan, groups, by_code, unplaced, sums, counts),
         }
 
+    def _totals(
+        self, cube: _Cube, measures: list[str], bases: list[str], filters: list[tuple[str, set[str]]]
+    ) -> list[tuple[dict[str, str | None], tuple[Any, ...]]]:
+        """(member per base level, (sum, count) of each measure in turn) for every combination on record."""
+        where = [" OR ".join(f"{cube.columns[m]} IS NOT NULL" for m in measures)]
+        args = []
+        for level, allowed in filters:
+            base = cube.levels[level]
+            ids = [i for iri, i in cube.present[base].items() if self._member_at(iri, level, base) in allowed]
+            where.append(f"{cube.columns[base]} IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(ids))
+        columns = [cube.columns[b] for b in bases]
+        picked = [*columns, *(f"SUM({cube.columns[m]}), COUNT({cube.columns[m]})" for m in measures)]
+        sql = f"SELECT {', '.join(picked)} FROM {cube.table} WHERE {' AND '.join(f'({w})' for w in where)}"
+        if columns:
+            sql += f" GROUP BY {', '.join(columns)}"
+        with self._connect(cube.in_memory) as conn:
+            rows = conn.execute(sql, args).fetchall()
+        iri_of = [{i: iri for iri, i in cube.present[b].items()} for b in bases]
+        return [
+            (
+                {b: iris.get(i) for b, iris, i in zip(bases, iri_of, row[: len(bases)], strict=True)},
+                tuple(v or 0 for v in row[len(bases) :]),
+            )
+            for row in rows
+        ]
+
+    def figures(self, iri: str) -> list[dict[str, Any]]:
+        """Totals for one area or category from every dataset that covers it, split by its other levels."""
+        with self._lock:
+            self.ensure_loaded()
+            out = []
+            for cube in sorted(self._cubes.values(), key=lambda c: c.name):
+                level = next((lv for lv in cube.levels if iri in self._level_members(cube, lv)), None)
+                if level is None or level.endswith("All"):
+                    continue
+                splits = [
+                    b for b, present in sorted(cube.present.items())
+                    if b != cube.levels[level] and len(present) <= MAX_SPLIT
+                ]
+                measures = sorted(cube.measures)
+                totals = [0.0] * len(measures)
+                records = [0] * len(measures)
+                parts: dict[str, dict[str | None, list[float]]] = {
+                    b: defaultdict(lambda: [0.0] * len(measures)) for b in splits
+                }
+                for iris, row in self._totals(cube, measures, splits, [(level, {iri})]):
+                    for i in range(len(measures)):
+                        totals[i] += row[2 * i]
+                        records[i] += row[2 * i + 1]
+                        for b in splits:
+                            parts[b][iris[b]][i] += row[2 * i]
+                if not any(records):
+                    continue
+                out.append(
+                    {
+                        "dataset": cube.name,
+                        "dataset_iri": cube.iri,
+                        "measures": [
+                            {"measure": m, "label": cube.measures[m], "total": _clean(t), "records": n}
+                            for m, t, n in zip(measures, totals, records, strict=True)
+                        ],
+                        "splits": [
+                            {
+                                "level": b,
+                                "meaning": level_name(b),
+                                "rows": [
+                                    {
+                                        "iri": member,
+                                        "name": self._name(member) if member else "not stated",
+                                        "values": [_clean(v) for v in values],
+                                    }
+                                    for member, values in sorted(parts[b].items(), key=lambda kv: -kv[1][0])
+                                ],
+                            }
+                            for b in splits
+                        ],
+                    }
+                )
+            return out
+
     def _notes(
         self,
         cube: _Cube,
@@ -487,6 +679,39 @@ class AnalyticsEngine:
                 f"their {' or '.join(level_name(g) for g in groups)}, so they are left out of the table."
             )
         return notes
+
+
+# --- the catalog as the model sees it ---
+
+
+def compact_catalog(catalog: dict[str, Any]) -> dict[str, Any]:
+    """The same catalog with each level described once, however many datasets share it.
+
+    Every dataset repeats the divisions and districts, so listing them per dataset would fill the
+    model's context window. A level's values are those of all its datasets together; the engine
+    still checks a plan against the chosen dataset.
+    """
+    levels: dict[str, dict[str, Any]] = {}
+    datasets = []
+    for ds in catalog["datasets"]:
+        for lv in ds["levels"]:
+            seen = levels.setdefault(lv["level"], {"meaning": lv["meaning"], "members": 0, "values": []})
+            seen["members"] = max(seen["members"], lv["members"])
+            if "values" not in lv or "values" not in seen:
+                seen.pop("values", None)
+            else:
+                seen["values"] = sorted({*seen["values"], *lv["values"]})
+        datasets.append(
+            {
+                "dataset": ds["dataset"],
+                "measures": {m["measure"]: m["meaning"] for m in ds["measures"]},
+                "levels": [lv["level"] for lv in ds["levels"]],
+            }
+        )
+    for lv in levels.values():
+        if "values" in lv:
+            del lv["members"]
+    return {"levels": levels, "datasets": datasets, "datasets_without_records": catalog["datasets_without_records"]}
 
 
 # --- turning results into text ---

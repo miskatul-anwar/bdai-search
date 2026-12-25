@@ -27,8 +27,8 @@ log = logging.getLogger(__name__)
 
 tunnel = SSHOllamaTunnel(settings)
 ollama = OllamaClient(settings, tunnel)
-kg_store = KGStore(settings.db_path, settings.embeddings_path)
-analytics_engine = AnalyticsEngine(settings.db_path)
+kg_store = KGStore(settings.db_path, settings.embeddings_path, settings.observations_path)
+analytics_engine = AnalyticsEngine(settings.db_path, settings.observations_path)
 kg_admin = KGAdmin(
     db_path=settings.db_path,
     admin_db_path=settings.kg_admin_db_path,
@@ -194,6 +194,16 @@ async def api_entity(
     return entity
 
 
+@app.get("/api/entity/figures")
+async def api_entity_figures(iri: str = Query(..., min_length=1)) -> dict[str, Any]:
+    """Totals for an area or category from every dataset; empty for anything else."""
+    try:
+        figures = await asyncio.to_thread(analytics_engine.figures, iri.strip())
+    except AnalyticsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"iri": iri.strip(), "figures": figures}
+
+
 @app.get("/api/triples")
 async def api_triples(
     q: str = Query(..., min_length=1),
@@ -232,7 +242,7 @@ async def _analytics_answer(questions: list[str], model: str | None) -> dict[str
         catalog = await asyncio.to_thread(analytics_engine.catalog)
         if not catalog["datasets"]:
             return None
-        raw = await ollama.plan_analytics(questions[-4:], catalog, model=model)
+        raw = await ollama.plan_analytics(questions[-4:], analytics.compact_catalog(catalog), model=model)
         intent = raw.get("intent")
         if intent == "unsupported" and raw.get("reason") in analytics.UNSUPPORTED:
             return {"text": analytics.UNSUPPORTED[raw["reason"]], "result": None, "citations": [], "follow_ups": []}

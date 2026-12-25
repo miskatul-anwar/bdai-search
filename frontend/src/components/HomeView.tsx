@@ -8,7 +8,6 @@ interface HomeViewProps {
   query: string;
   onQueryChange: (q: string) => void;
   onSearch: (q: string) => void;
-  onBrowseDatasets: () => void;
   onSelectEntity: (iri: string) => void;
   stats: StatsResponse | null;
   ollamaHealth: OllamaHealth | null;
@@ -19,7 +18,6 @@ export function HomeView({
   query,
   onQueryChange,
   onSearch,
-  onBrowseDatasets,
   onSelectEntity,
   stats,
   ollamaHealth,
@@ -38,15 +36,7 @@ export function HomeView({
     return () => ctx.revert();
   }, []);
 
-  const datasetCount = stats?.kg?.kinds?.Dataset ?? 17;
   const connected = ollamaHealth?.connected ?? stats?.ollama.connected ?? false;
-
-  const quickEntries = [
-    { label: "Divisions", action: () => { onQueryChange("ADM1"); onSearch("ADM1"); } },
-    { label: "Chittagong", action: () => { onQueryChange("Chittagong"); onSearch("Chittagong"); } },
-    { label: "Electricity", action: () => { onQueryChange("HouseByAdm5ResElectricity"); onSearch("HouseByAdm5ResElectricity"); } },
-    { label: `${datasetCount} Datasets`, action: onBrowseDatasets },
-  ];
 
   return (
     <div className="min-h-screen w-full bg-[var(--bg)] text-[var(--text)] flex flex-col">
@@ -80,19 +70,6 @@ export function HomeView({
             size="hero"
             autoFocus
           />
-        </div>
-
-        <div className="et-hero-item relative z-10 mt-6 flex flex-wrap items-center justify-center gap-2">
-          {quickEntries.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              onClick={item.action}
-              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] cursor-pointer"
-            >
-              {item.label}
-            </button>
-          ))}
         </div>
       </main>
 

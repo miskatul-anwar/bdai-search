@@ -211,3 +211,12 @@ demo:ADM5
         assert not any("//bike-csecu.com/knowledgegraph/" in o for _, o, lit in triples if not lit)
     finally:
         conn.close()
+
+
+def test_download_selects_named_datasets() -> None:
+    from scripts.download_kg import select_datasets
+
+    files = ["datasets/s/abox/PopBySex.ttl", "datasets/s/abox/PopBySexLiteracy.ttl", "datasets/s/tbox.ttl", "dimensions/sex/abox/Sex.ttl"]
+    assert select_datasets(files, ["PopBySex", "PopBySex"]) == ["datasets/s/abox/PopBySex.ttl"]
+    with pytest.raises(SystemExit, match="No such dataset: Sex"):
+        select_datasets(files, ["Sex"])

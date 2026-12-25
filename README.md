@@ -17,7 +17,8 @@ entity-torch/
 ├── .env.example            # SSH & Ollama config template
 ├── scripts/
 │   ├── download_kg.py      # Resumable /knowledgegraph/ Turtle downloader
-│   └── index_kg.py         # Streaming Turtle -> SQLite FTS5 indexer
+│   ├── index_kg.py         # Streaming Turtle -> SQLite FTS5 indexer
+│   └── index_observations.py # Dataset records -> compact store for calculations
 ├── app/
 │   ├── config.py           # Environment config loader
 │   ├── tunnel.py           # Zero-trace SSH -N -L tunnel manager
@@ -52,8 +53,17 @@ uv run python scripts/download_kg.py --tier core
 # Optional: download ALL datasets (~6.3 GB)
 uv run python scripts/download_kg.py --tier all
 
+# Optional: download single datasets by name
+uv run python scripts/download_kg.py --dataset PopByAdm5ResSex PopByAdm5ResSexLiteracy
+
 # Build SQLite + FTS5 index (cap observations per dataset file, or 0 for unlimited)
 uv run python scripts/index_kg.py --max-observations-per-file 5000
+
+# Load every downloaded dataset, in full, into the compact store that calculations use
+uv run python scripts/index_observations.py
+
+# Add or replace a single dataset later, without touching the main index
+uv run python scripts/index_observations.py HouseByAdm5ResElectricity
 ```
 
 The files are downloaded from `https://bike-csecu.com/knowledgegraph/`, but the index
@@ -93,6 +103,7 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `GET` | `/api/search?q=&kind=&limit=&offset=` | Hybrid IRI/FTS5 search over BIKE-CSECU KG |
 | `GET` | `/api/suggest?q=&ai=true&model=` | Instant IRI prefix matches + Ollama query completions |
 | `GET` | `/api/entity?iri=` | Full entity triples and 3D neighborhood graph payload |
+| `GET` | `/api/entity/figures?iri=` | Totals for an area or category from every dataset |
 | `GET` | `/api/triples?q=&limit=` | Triple search across subject/predicate/object |
 | `POST` | `/api/ai/overview` | Grounded AI Overview synthesized by `qwen4:latest` from KG data only |
 | `GET` | `/api/analytics/catalog` | Datasets, measures and levels that can be calculated on |
@@ -101,7 +112,7 @@ cd frontend && npm run dev   # proxies /api -> http://127.0.0.1:8000
 | `GET` | `/api/ollama/models` | List models available on the remote Ollama server |
 | `POST` | `/api/ollama/generate` | Proxy `/api/generate` through the SSH tunnel |
 | `POST` | `/api/ollama/chat` | Proxy `/api/chat` through the SSH tunnel |
-| `POST` | `/api/ollama/unload` | Unload a model (`keep_alive: 0`) from shared GPU VRAM |
+| `POST` | `/api/ollama/unload` | Unload a model (`keep_alive: 0`) from shared GPU VRAM, only if this app loaded it and nobody else has used it since |
 
 > **Security Note:** Never commit `.env` or `SERVER.md`. Both are listed in `.gitignore`.
 
@@ -113,7 +124,7 @@ Questions such as "Which district has the most households with electricity?" are
 guessed (`app/analytics.py`):
 
 1. The model turns the question into a plan: dataset, measure, grouping, filters.
-2. The plan is checked against the catalog and computed in Python over every matching observation.
+2. The plan is checked against the catalog and computed by SQL over every matching record.
 3. The model words the result. If its text contains a number that was not computed, it is replaced by
    a plain generated sentence. The table and caveats always come from the code.
 
@@ -126,8 +137,18 @@ curl -X POST http://127.0.0.1:8000/api/analytics/query -H "Content-Type: applica
   -d '{"dataset": "HouseByAdm5ResElectricity", "group_by": ["ADM2"], "order": "asc", "limit": 5}'
 ```
 
-Limits: only datasets whose observations are indexed can be used, and capping them with
-`--max-observations-per-file` makes totals incomplete (use `0`). Rates, forecasts and recommendations
+Records are read from `data/observations.db` (`app/observations.py`), which holds each one as a row of
+small integers, about 20 bytes instead of 4 KB in the main index. Changes made to single records
+through `/api/kg-admin` don't reach it: correct the Turtle file and load that dataset again. A dataset
+that is only in the main index is still used, from memory.
+
+Two errors in the source files are corrected when loading (`MISCODED_DISTRICTS`): Sylhet's districts are
+coded under Dhaka in `PopByAdm5ResLivpos`, and five Rangpur districts are listed twice in
+`PopByAdm5ResSexLiteracy`. The Turtle files stay as published.
+
+Limits: a dataset that is only in the main index gives incomplete totals if it was capped with
+`--max-observations-per-file`. Text search doesn't list records that are only in the compact store,
+but their pages open and areas link to them. Rates, forecasts and recommendations
 are declined because the data has no overall totals or dates.
 
 ---

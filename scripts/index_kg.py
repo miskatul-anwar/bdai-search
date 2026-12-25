@@ -67,6 +67,7 @@ TOKEN_RE = re.compile(
 
 PREFIX_LINE_RE = re.compile(r"^\s*@?prefix\s+([A-Za-z0-9_\-]*):\s*<([^>]+)>\s*\.?\s*$", re.IGNORECASE)
 BASE_LINE_RE = re.compile(r"^\s*@?base\s+<([^>]+)>\s*\.?\s*$", re.IGNORECASE)
+IRI_RE = re.compile(r"<[^>]*>")
 CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[_#\-]+")
 ESCAPES = {
     "n": "\n",
@@ -209,7 +210,7 @@ def iter_turtle_blocks(path: Path) -> Iterator[tuple[str, list[tuple[str, str, i
                     if rs.endswith("."):
                         yield "".join(buf)
                         buf.clear()
-                    elif "#" in rs:
+                    elif may_have_comment(rs):
                         clean = strip_line_comment(rs, start_in_tdq=was_in_tdq, start_in_tsq=was_in_tsq)
                         if clean.rstrip().endswith("."):
                             yield "".join(buf)
@@ -218,6 +219,10 @@ def iter_turtle_blocks(path: Path) -> Iterator[tuple[str, list[tuple[str, str, i
             rem = "".join(buf).strip()
             if rem:
                 yield rem
+
+    def may_have_comment(s: str) -> bool:
+        # Nearly every line has a "#" inside an <IRI>; only the rest need the character-level scan.
+        return "#" in s and ('"' in s or "'" in s or "#" in IRI_RE.sub("", s))
 
     def strip_line_comment(s: str, start_in_tdq: bool = False, start_in_tsq: bool = False) -> str:
         in_dq = False

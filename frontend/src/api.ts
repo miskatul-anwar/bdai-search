@@ -1,5 +1,6 @@
 import type {
   AiOverviewResponse,
+  DatasetFigures,
   EntityDetail,
   FollowUpResponse,
   KgsResponse,
@@ -73,6 +74,13 @@ export async function fetchEntity(
   const params = new URLSearchParams({ iri, limit_triples: String(limitTriples) });
   const res = await fetch(`/api/entity?${params.toString()}`, { signal });
   return jsonOrThrow<EntityDetail>(res);
+}
+
+/** Totals for an area or category from every dataset; empty for other entities. */
+export async function fetchEntityFigures(iri: string, signal?: AbortSignal): Promise<DatasetFigures[]> {
+  const params = new URLSearchParams({ iri });
+  const res = await fetch(`/api/entity/figures?${params.toString()}`, { signal });
+  return (await jsonOrThrow<{ figures: DatasetFigures[] }>(res)).figures;
 }
 
 export async function fetchTriples(q: string, limit = 60): Promise<TriplesResponse> {
