@@ -15,6 +15,28 @@ from pathlib import Path
 from app.config import Settings
 
 
+# Signing in took 12 s on a busy line, so leave a wide margin.
+CONNECT_TIMEOUT = 40.0
+RETRY_AFTER = 15.0
+PASSWORD_VAR = "BDAI_SSH_PASSWORD"
+
+
+def write_askpass(folder: Path) -> Path:
+    """Write the helper that ssh runs to get the password. The password itself stays out of the file.
+
+    Windows' own ssh.exe can't run a shell script, so it gets a batch file, which Git's ssh runs too.
+    """
+    if os.name == "nt":
+        path = folder / "ap.cmd"
+        # Delayed expansion prints the value as it is, whatever special characters it holds.
+        path.write_text(f"@echo off\r\nsetlocal EnableDelayedExpansion\r\necho(!{PASSWORD_VAR}!\r\n", newline="")
+    else:
+        path = folder / "ap.sh"
+        path.write_text(f"#!/bin/sh\nprintf '%s\\n' \"${PASSWORD_VAR}\"\n")
+    os.chmod(path, 0o700)
+    return path
+
+
 class SSHOllamaTunnel:
     """Forwards 127.0.0.1:<local_port> -> remote 127.0.0.1:<remote_port> via ssh -N -L.
 
@@ -31,6 +53,7 @@ class SSHOllamaTunnel:
         self._tmp_dir: str | None = None
         self._last_error: str | None = None
         self._started_at: float | None = None
+        self._failed_at: float | None = None
         atexit.register(self.stop)
 
     @property
@@ -49,24 +72,27 @@ class SSHOllamaTunnel:
             return False
 
     def is_alive(self) -> bool:
-        with self._lock:
-            if self._proc is None:
-                return False
-            if self._proc.poll() is not None:
-                return False
-            return self._port_open()
+        # Called from the event loop: must not wait for the lock, which start() holds while connecting.
+        proc = self._proc
+        if proc is None or self._started_at is None or proc.poll() is not None:
+            return False
+        return self._port_open()
 
     def _cleanup_tmp_dir(self) -> None:
         if self._tmp_dir:
             shutil.rmtree(self._tmp_dir, ignore_errors=True)
             self._tmp_dir = None
 
-    def start(self, wait_timeout: float = 12.0) -> bool:
+    def start(self, wait_timeout: float = CONNECT_TIMEOUT) -> bool:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None and self._port_open():
                 return True
+            # Requests that queued up behind a failed attempt share its result instead of each trying again.
+            if self._failed_at is not None and time.monotonic() - self._failed_at < RETRY_AFTER:
+                return False
 
             self._stop_locked()
+            self._failed_at = None
 
             if not (self._cfg.ssh_host and self._cfg.ssh_user and self._cfg.ssh_password):
                 self._last_error = "SSH credentials not configured in .env"
@@ -80,14 +106,11 @@ class SSHOllamaTunnel:
             tmp_dir = tempfile.mkdtemp(prefix="et_ssh_")
             os.chmod(tmp_dir, 0o700)
             self._tmp_dir = tmp_dir
-            askpass_path = Path(tmp_dir) / "ap.sh"
-            # Safely escape single quotes for POSIX sh
-            escaped_pw = self._cfg.ssh_password.replace("'", "'\"'\"'")
-            askpass_path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{escaped_pw}'\n", encoding="utf-8")
-            os.chmod(askpass_path, 0o700)
+            askpass_path = write_askpass(Path(tmp_dir))
 
             env = os.environ.copy()
             env["SSH_ASKPASS"] = str(askpass_path)
+            env[PASSWORD_VAR] = self._cfg.ssh_password
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = env.get("DISPLAY") or ":0"
 
@@ -108,7 +131,7 @@ class SSHOllamaTunnel:
                 "-o",
                 "ServerAliveCountMax=3",
                 "-o",
-                "ConnectTimeout=10",
+                "ConnectTimeout=20",
                 "-o",
                 "LogLevel=ERROR",
                 f"{self._cfg.ssh_user}@{self._cfg.ssh_host}",
@@ -152,6 +175,7 @@ class SSHOllamaTunnel:
             if self._last_error is None:
                 self._last_error = f"Timed out waiting for SSH tunnel on 127.0.0.1:{self._cfg.local_ollama_port}"
             self._stop_locked()
+            self._failed_at = time.monotonic()
             return False
 
     def ensure_connected(self) -> bool:

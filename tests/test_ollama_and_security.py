@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import json
 import socket
 import subprocess
 from pathlib import Path
@@ -181,3 +182,56 @@ def test_split_answer_and_followups_parses_section_and_fallbacks() -> None:
     )
     assert ans2 == "Electricity dataset summary."
     assert len(fu2) == 2 and all(q.endswith("?") for q in fu2)
+
+
+class FakeServer:
+    """The parts of the shared server that matter for loading and unloading."""
+
+    def __init__(self) -> None:
+        self.loaded: dict[str, float] = {}  # model -> seconds it stays loaded
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            models = [
+                # Nanoseconds and a zone, as the real server writes it.
+                {"name": m, "expires_at": f"2026-12-24T19:{20 + int(s) // 60}:{int(s) % 60:02}.303597150+06:00"}
+                for m, s in self.loaded.items()
+            ]
+            return httpx.Response(200, json={"models": models}, headers={"Date": "Thu, 24 Dec 2026 13:20:00 GMT"})
+        body = json.loads(request.content)
+        if body["keep_alive"] == 0:
+            self.loaded.pop(body["model"], None)
+        else:
+            self.loaded[body["model"]] = 120
+        return httpx.Response(200, json={"response": "ok"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after", "stays"),
+    [
+        ({}, {}, False),  # loaded by us alone
+        ({"qwen4:latest": 200}, {}, True),  # someone was using it already
+        ({}, {"qwen4:latest": 290}, True),  # someone started using it after us
+    ],
+)
+async def test_only_unloads_a_model_nobody_else_uses(tmp_path: Path, monkeypatch, before, after, stays) -> None:
+    server = FakeServer()
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.ollama_client.httpx.AsyncClient", lambda **kw: real(transport=httpx.MockTransport(server), **kw)
+    )
+    client = OllamaClient(_dummy_settings(tmp_path), MagicMock())
+    server.loaded.update(before)
+    await client.generate(prompt="a")
+    await client.generate(prompt="b")
+    server.loaded.update(after)
+    result = await client.unload()
+    assert ("qwen4:latest" in server.loaded) is stays
+    assert result["unloaded"] is not stays
+
+
+@pytest.mark.asyncio
+async def test_does_not_unload_a_model_it_never_used(tmp_path: Path) -> None:
+    result = await OllamaClient(_dummy_settings(tmp_path), MagicMock()).unload()
+    assert result["unloaded"] is False

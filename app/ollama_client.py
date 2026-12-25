@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -12,6 +15,14 @@ from app.config import Settings
 from app.tunnel import SSHOllamaTunnel
 
 JSON_ARRAY_RE = re.compile(r"\[[\s\S]*\]")
+
+
+def _seconds(keep_alive: str | int) -> float:
+    """"2m" -> 120. A bare number is seconds; negative means forever."""
+    if isinstance(keep_alive, str) and (parts := re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", keep_alive)):
+        return sum(float(n) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[unit] for n, unit in parts)
+    value = float(keep_alive)
+    return value if value >= 0 else float("inf")
 
 
 class OllamaClient:
@@ -26,6 +37,8 @@ class OllamaClient:
         self._base_url = cfg.ollama_base_url
         self._embed_cache: dict[str, list[float]] = {}
         self._max_embed_cache = 256
+        # Models this app loaded itself -> when they lapse if nobody else uses them. See unload().
+        self._loaded_by_us: dict[str, float] = {}
 
     def _model(self, model: str | None) -> str:
         return (model or "").strip() or self._cfg.ollama_model
@@ -35,6 +48,33 @@ class OllamaClient:
 
     def _keep_alive(self, keep_alive: str | int | None) -> str | int:
         return self._cfg.ollama_keep_alive if keep_alive is None else keep_alive
+
+    async def _running(self, client: httpx.AsyncClient) -> dict[str, float]:
+        """Loaded models -> seconds until they lapse, by the server's own clock."""
+        resp = await client.get(f"{self._base_url}/api/ps", timeout=10.0)
+        resp.raise_for_status()
+        now = parsedate_to_datetime(resp.headers["Date"])
+        return {
+            m["name"]: (datetime.fromisoformat(m["expires_at"]) - now).total_seconds()
+            for m in resp.json().get("models", [])
+        }
+
+    async def _post(self, client: httpx.AsyncClient, path: str, payload: dict[str, Any]) -> httpx.Response:
+        """Send a request that uses a model, keeping track of whether we are the ones who loaded it."""
+        model = payload["model"]
+        if self._loaded_by_us.get(model, 0) < time.monotonic():
+            self._loaded_by_us.pop(model, None)
+            try:
+                ours = model not in await self._running(client)
+            except Exception:
+                ours = False  # can't tell, so leave it to lapse by itself
+        else:
+            ours = True
+        try:
+            return await client.post(f"{self._base_url}{path}", json=payload)
+        finally:
+            if ours:
+                self._loaded_by_us[model] = time.monotonic() + _seconds(payload["keep_alive"])
 
     async def embed(
         self,
@@ -52,7 +92,7 @@ class OllamaClient:
             "keep_alive": "1m" if keep_alive is None else keep_alive,
         }
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(f"{self._base_url}/api/embed", json=payload)
+            resp = await self._post(client, "/api/embed", payload)
             resp.raise_for_status()
             data = resp.json()
             return data.get("embeddings", [])
@@ -131,10 +171,10 @@ class OllamaClient:
         if think is not None:
             payload["think"] = think
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(f"{self._base_url}/api/generate", json=payload)
+            resp = await self._post(client, "/api/generate", payload)
             if resp.status_code == 400 and "think" in payload:
                 payload.pop("think", None)
-                resp = await client.post(f"{self._base_url}/api/generate", json=payload)
+                resp = await self._post(client, "/api/generate", payload)
             resp.raise_for_status()
             return resp.json()
 
@@ -160,19 +200,29 @@ class OllamaClient:
         if think is not None:
             payload["think"] = think
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(f"{self._base_url}/api/chat", json=payload)
+            resp = await self._post(client, "/api/chat", payload)
             if resp.status_code == 400 and "think" in payload:
                 payload.pop("think", None)
-                resp = await client.post(f"{self._base_url}/api/chat", json=payload)
+                resp = await self._post(client, "/api/chat", payload)
             resp.raise_for_status()
             return resp.json()
 
     async def unload(self, model: str | None = None) -> dict[str, Any]:
+        """Free a model we loaded. The server is shared, so one that others use too is left to lapse."""
         if not self._tunnel.is_alive():
             return {"unloaded": False, "reason": "tunnel not connected"}
         target = self._model(model)
+        if target not in self._loaded_by_us:
+            return {"unloaded": False, "model": target, "reason": "not loaded by this app"}
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
+                remaining = (await self._running(client)).get(target)
+                lapses_at = self._loaded_by_us.pop(target)
+                if remaining is None:
+                    return {"unloaded": False, "model": target, "reason": "no longer loaded"}
+                # A later request from someone else has extended the time it stays loaded.
+                if remaining > lapses_at - time.monotonic() + 5:
+                    return {"unloaded": False, "model": target, "reason": "in use by someone else"}
                 resp = await client.post(
                     f"{self._base_url}/api/generate",
                     json={"model": target, "keep_alive": 0},
@@ -299,7 +349,8 @@ class OllamaClient:
             '2. {"intent":"unsupported","reason":"rate|forecast|recommendation"}\n'
             '3. {"intent":"lookup"}\n\n'
             "Rules:\n"
-            "- Use only datasets, measures and levels from the catalog. If the topic matches a dataset listed under "
+            "- Use only datasets, measures and levels from the catalog. A dataset has only the levels in its own "
+            "list; what each level means, and its possible values, is described once under levels. If the topic matches a dataset listed under "
             "datasets_without_records, still use form 1 with that dataset name.\n"
             "- aggregate is sum unless the question asks for an average per record or the number of records.\n"
             "- group_by has 0 to 2 levels. Leave it empty for a single total. To compare named places, filter to "
@@ -521,7 +572,7 @@ class OllamaClient:
         data = await self.chat(
             messages=chat_messages,
             model=target_model,
-            options={"num_predict": 420, "temperature": 0.25},
+            options={"num_predict": 1200, "temperature": 0.25, "num_ctx": 8192},
             think=False,
             timeout=90.0,
         )
